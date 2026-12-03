@@ -9,18 +9,30 @@ from pymongo.errors import DuplicateKeyError
 
 from app.settings import MONGODB_DATABASE, MONGODB_URI
 
-_client = MongoClient(
-    MONGODB_URI,
-    appname="ImageForensicsWorkbench",
-    serverSelectionTimeoutMS=5000,
+_client = (
+    MongoClient(
+        MONGODB_URI,
+        appname="ImageForensicsWorkbench",
+        serverSelectionTimeoutMS=5000,
+    )
+    if MONGODB_URI
+    else None
 )
 
 
 def get_database():
+    if _client is None:
+        raise RuntimeError(
+            "MongoDB Atlas is not configured. Set MONGODB_URI in the project .env file."
+        )
     return _client[MONGODB_DATABASE]
 
 
 def initialize_database() -> None:
+    if _client is None:
+        raise RuntimeError(
+            "MongoDB Atlas is not configured. Set MONGODB_URI in the project .env file."
+        )
     _client.admin.command("ping")
     database = get_database()
     database.analysis_sessions.create_index("id", unique=True)
@@ -37,7 +49,8 @@ def initialize_database() -> None:
 
 
 def close_database() -> None:
-    _client.close()
+    if _client is not None:
+        _client.close()
 
 
 def acquire_audit_lock(session_id: str, owner: str, timeout_seconds: float = 10) -> bool:

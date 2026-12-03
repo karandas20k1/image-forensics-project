@@ -5,7 +5,7 @@ A local-first, research-oriented app for cataloging and comparing image collecti
 ## Requirements
 
 - Python 3.11 or later
-- MongoDB Community Server 7.0 or later
+- MongoDB Atlas account and cluster
 - Windows, macOS, or Linux
 
 ## Install and run (Windows PowerShell)
@@ -19,7 +19,7 @@ python -m uvicorn app.main:app --reload
 ```
 
 Open <http://127.0.0.1:8000>. API documentation is at <http://127.0.0.1:8000/docs>.
-Start the local MongoDB service before launching the app.
+Configure the Atlas connection string in `.env` before launching the app.
 
 ## Install and run (macOS/Linux)
 
@@ -31,22 +31,26 @@ python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload
 ```
 
-## MongoDB configuration
+## MongoDB Atlas configuration
 
-The app connects to a local MongoDB server at `mongodb://127.0.0.1:27017` by
-default and stores application records in the `image_forensics` database.
-Override these defaults with the `MONGODB_URI` and `MONGODB_DATABASE`
-environment variables. For example, in PowerShell:
+The app stores records in the `image_forensics` database on MongoDB Atlas.
+Copy `.env.example` to `.env`, then set `MONGODB_URI` to the connection string
+from Atlas and keep `MONGODB_DATABASE=image_forensics`. The app loads `.env`
+at startup; the real `.env` file is ignored by Git.
 
 ```powershell
-$env:MONGODB_URI = "mongodb://127.0.0.1:27017"
-$env:MONGODB_DATABASE = "image_forensics"
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
 ```
 
-Keep credentials out of source control when using an authenticated MongoDB
-server. Existing SQLite records are not imported; the old
+In Atlas, create a database user with `readWrite` access to `image_forensics`
+and allow the IP address of the machine running this app under Network Access.
+URL-encode any special characters in the database user's password before
+putting it in the connection string. Never commit or share the real `.env`
+file. Existing SQLite records are not imported; the old
 `storage/forensics.sqlite3` file is left untouched. Uploaded originals,
-thumbnails, and comparison images continue to be stored under `storage`.
+thumbnails, and comparison images continue to be stored under `storage` on
+the machine running the app.
 
 Install the development test dependencies and run the test suite:
 
@@ -57,7 +61,7 @@ python -m pytest -q
 
 ## Configuration
 
-Storage defaults to `./storage` and is created on startup. Set `FORENSICS_DATA_DIR` to move it. Defaults allow at most 50 images per session, 20 MB per image, and 40 megapixels per image. Override with `FORENSICS_MAX_IMAGES`, `FORENSICS_MAX_UPLOAD_MB`, and `FORENSICS_MAX_IMAGE_PIXELS` environment variables. Originals are stored under `storage/originals`; generated thumbnails and the SQLite database are kept in separate locations under `storage`.
+File storage defaults to `./storage` and is created on startup. Set `FORENSICS_DATA_DIR` to move it. Defaults allow at most 50 images per session, 20 MB per image, and 40 megapixels per image. Override with `FORENSICS_MAX_IMAGES`, `FORENSICS_MAX_UPLOAD_MB`, and `FORENSICS_MAX_IMAGE_PIXELS` environment variables. Originals, generated thumbnails, and comparison images remain on the machine running the app; application records are stored in the configured MongoDB Atlas database.
 
 The API does not expose original file downloads. Thumbnail URLs are served for the local dashboard and should remain behind an authenticated boundary if deployed on a shared network. There is no authentication or retention/deletion UI in this development version; do not expose it publicly.
 
