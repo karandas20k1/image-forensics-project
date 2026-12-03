@@ -7,14 +7,14 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from app.settings import (
+    MAX_IMAGE_PIXELS,
+    MAX_UPLOAD_MB,
+    ORIGINALS_DIR,
+    THUMBNAILS_DIR,
+)
 
-PROJECT_DIR = Path(__file__).resolve().parents[2]
-STORAGE_DIR = PROJECT_DIR / "storage"
-ORIGINALS_DIR = STORAGE_DIR / "originals"
-THUMBNAILS_DIR = STORAGE_DIR / "thumbnails"
-
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-MAX_IMAGE_PIXELS = 40_000_000
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
 ALLOWED_FORMATS = {
     "JPEG": ".jpg",

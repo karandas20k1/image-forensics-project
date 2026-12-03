@@ -1,7 +1,6 @@
 import hashlib
 import html
 import json
-import os
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -56,10 +55,15 @@ from app.services.official_document_verification import (
     OfficialDocumentVerificationError,
     verify_document_against_official_library,
 )
+from app.settings import (
+    DATA_DIR,
+    MAX_IMAGES_PER_SESSION,
+    SESSION_COOKIE_SECURE,
+)
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-STORAGE_DIR = Path(os.getenv("FORENSICS_DATA_DIR", PROJECT_DIR / "storage"))
+STORAGE_DIR = DATA_DIR
 THUMBNAILS_DIR = STORAGE_DIR / "thumbnails"
 ORIGINALS_DIR = STORAGE_DIR / "originals"
 COMPARISONS_DIR = STORAGE_DIR / "comparisons"
@@ -116,13 +120,50 @@ class AccountHistoryDeleteRequest(BaseModel):
 @app.middleware("http")
 async def require_signed_in_account(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/static/") or path in {"/auth", "/api/auth/register", "/api/auth/login"}:
+    if path.startswith("/static/") or path in {
+        "/auth", "/api/auth/register", "/api/auth/login", "/healthz",
+    }:
         return await call_next(request)
     account = get_account_for_token(request.cookies.get(SESSION_COOKIE))
     request.state.account = account
     CURRENT_ACTOR.set(account["username"] if account else "Unauthenticated")
     if path.startswith("/api/") and not path.startswith("/api/auth/") and not account:
         return JSONResponse({"detail": "Please sign in to continue."}, status_code=401)
+    if account:
+        database = get_database()
+        parts = path.strip("/").split("/")
+        if len(parts) >= 3 and parts[:2] == ["api", "sessions"]:
+            session = database.analysis_sessions.find_one(
+                {"id": parts[2]},
+                {"_id": 0, "owner_id": 1},
+            )
+            if session is None or not _can_access_session(account, session):
+                return JSONResponse({"detail": "Analysis session not found."}, status_code=404)
+        elif len(parts) >= 3 and parts[:2] == ["api", "images"]:
+            image = database.images.find_one(
+                {"id": parts[2]},
+                {"_id": 0, "session_id": 1},
+            )
+            if image:
+                session = database.analysis_sessions.find_one(
+                    {"id": image["session_id"]},
+                    {"_id": 0, "owner_id": 1},
+                )
+                if session is None or not _can_access_session(account, session):
+                    return JSONResponse({"detail": "Image not found."}, status_code=404)
+        elif len(parts) >= 3 and parts[:2] == ["api", "comparisons"]:
+            comparison = database.comparison_results.find_one(
+                {"id": parts[2]},
+                {"_id": 0, "session_id": 1},
+            )
+            if comparison is None:
+                return JSONResponse({"detail": "Comparison result not found."}, status_code=404)
+            session = database.analysis_sessions.find_one(
+                {"id": comparison["session_id"]},
+                {"_id": 0, "owner_id": 1},
+            )
+            if session is None or not _can_access_session(account, session):
+                return JSONResponse({"detail": "Comparison result not found."}, status_code=404)
     if path == "/admin" and (not account or account["role"] != "admin"):
         return RedirectResponse("/auth", status_code=303)
     if path == "/account" and not account:
@@ -138,6 +179,13 @@ async def require_signed_in_account(request: Request, call_next):
     return await call_next(request)
 
 
+def _can_access_session(account: dict, session: dict) -> bool:
+    return (
+        account["role"] == "admin"
+        or session.get("owner_id") == account["username"]
+    )
+
+
 @app.on_event("startup")
 def create_database():
     STORAGE_DIR.mkdir(parents=True, exist_ok=True)
@@ -147,6 +195,12 @@ def create_database():
 @app.on_event("shutdown")
 def shutdown_database():
     close_database()
+
+
+@app.get("/healthz")
+def health_check():
+    get_database().command("ping")
+    return {"status": "ok"}
 
 
 def _record_audit_event(
@@ -258,7 +312,15 @@ def register_account(request: AccountRequest, response: Response):
     except DuplicateKeyError as error:
         raise HTTPException(status_code=409, detail="That username already has an account.") from error
     token = new_session(username)
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=12 * 60 * 60, path="/")
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        httponly=True,
+        secure=SESSION_COOKIE_SECURE,
+        samesite="lax",
+        max_age=12 * 60 * 60,
+        path="/",
+    )
     return {"redirect": "/"}
 
 
@@ -272,7 +334,15 @@ def login_account(request: AccountRequest, response: Response):
     if not account or not verify_password(request.password, account["password_hash"]):
         raise HTTPException(status_code=401, detail="Username or password is incorrect.")
     token = new_session(username)
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=12 * 60 * 60, path="/")
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        httponly=True,
+        secure=SESSION_COOKIE_SECURE,
+        samesite="lax",
+        max_age=12 * 60 * 60,
+        path="/",
+    )
     return {"redirect": "/admin" if account["role"] == "admin" else "/"}
 
 
@@ -793,19 +863,22 @@ def module_page(module_key: str):
 
 
 @app.get("/api/sessions")
-def list_sessions(module_key: str = "manipulation"):
+def list_sessions(request: Request, module_key: str = "manipulation"):
     if module_key not in {"manipulation", "duplicates", "ocr"}:
         raise HTTPException(status_code=400, detail="Choose a valid analysis module.")
+    query = {"module_key": module_key}
+    if request.state.account["role"] != "admin":
+        query["owner_id"] = request.state.account["username"]
     return list(get_database().analysis_sessions.find(
-        {"module_key": module_key},
+        query,
         {"_id": 0, "id": 1, "name": 1, "created_at": 1, "module_key": 1},
     ).sort("created_at", -1))
 
 
 @app.post("/api/sessions", status_code=201)
-def create_session(request: NewSession):
-    name = request.name.strip()[:120] or "Untitled analysis"
-    if request.module_key not in {"manipulation", "duplicates", "ocr"}:
+def create_session(payload: NewSession, request: Request):
+    name = payload.name.strip()[:120] or "Untitled analysis"
+    if payload.module_key not in {"manipulation", "duplicates", "ocr"}:
         raise HTTPException(status_code=400, detail="Choose a valid analysis module.")
     session_id = str(uuid.uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
@@ -814,13 +887,14 @@ def create_session(request: NewSession):
         "id": session_id,
         "name": name,
         "created_at": created_at,
-        "module_key": request.module_key,
+        "module_key": payload.module_key,
+        "owner_id": request.state.account["username"],
     })
 
     _record_audit_event(
         session_id,
         "session_created",
-        {"created_at": created_at, "module_key": request.module_key},
+        {"created_at": created_at, "module_key": payload.module_key},
         session_name=name,
     )
 
@@ -828,7 +902,7 @@ def create_session(request: NewSession):
         "id": session_id,
         "name": name,
         "created_at": created_at,
-        "module_key": request.module_key,
+        "module_key": payload.module_key,
     }
 
 
@@ -847,6 +921,17 @@ def remove_image_files(images):
                 pass
 
 
+def remove_comparison_files(comparison_ids):
+    for comparison_id in comparison_ids:
+        for suffix in (".png", "_overlay.png", "_ml_heatmap.png", "_ml_overlay.png"):
+            path = COMPARISONS_DIR / f"{comparison_id}{suffix}"
+            try:
+                if path.resolve().parent == COMPARISONS_DIR.resolve():
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
     database = get_database()
@@ -857,6 +942,12 @@ def delete_session(session_id: str):
         {"session_id": session_id},
         {"id": 1, "stored_name": 1, "original_name": 1, "sha256": 1},
     ))
+    comparison_ids = [
+        row["id"] for row in database.comparison_results.find(
+            {"session_id": session_id},
+            {"_id": 0, "id": 1},
+        )
+    ]
     _record_audit_event(
         session_id,
         "session_deleted",
@@ -867,8 +958,10 @@ def delete_session(session_id: str):
         session_name=session["name"],
     )
     database.images.delete_many({"session_id": session_id})
+    database.comparison_results.delete_many({"session_id": session_id})
     database.analysis_sessions.delete_one({"id": session_id})
     remove_image_files([(row["id"], row["stored_name"]) for row in image_rows])
+    remove_comparison_files(comparison_ids)
     return {"deleted": True, "images_deleted": len(image_rows)}
 
 
@@ -929,10 +1022,10 @@ async def upload_images(
         raise HTTPException(status_code=404, detail="Analysis session not found.")
     current_count = database.images.count_documents({"session_id": session_id})
 
-    if current_count + len(files) > 50:
+    if current_count + len(files) > MAX_IMAGES_PER_SESSION:
         raise HTTPException(
             status_code=413,
-            detail="A session can contain at most 50 images.",
+            detail=f"A session can contain at most {MAX_IMAGES_PER_SESSION} images.",
         )
 
     saved_images = []
@@ -1230,8 +1323,12 @@ def verify_official_image(
 
 
 @app.post("/api/sessions/{session_id}/compare")
-def compare_session_images(session_id: str, request: CompareImagesRequest):
-    if request.reference_image_id == request.comparison_image_id:
+def compare_session_images(
+    session_id: str,
+    request: Request,
+    payload: CompareImagesRequest,
+):
+    if payload.reference_image_id == payload.comparison_image_id:
         raise HTTPException(
             status_code=400,
             detail="Choose two different uploaded images.",
@@ -1243,7 +1340,7 @@ def compare_session_images(session_id: str, request: CompareImagesRequest):
     rows = list(database.images.find(
         {
             "session_id": session_id,
-            "id": {"$in": [request.reference_image_id, request.comparison_image_id]},
+            "id": {"$in": [payload.reference_image_id, payload.comparison_image_id]},
         },
         {"_id": 0, "id": 1, "original_name": 1, "stored_name": 1, "sha256": 1},
     ))
@@ -1255,8 +1352,8 @@ def compare_session_images(session_id: str, request: CompareImagesRequest):
         )
 
     images_by_id = {row["id"]: row for row in rows}
-    reference_row = images_by_id[request.reference_image_id]
-    comparison_row = images_by_id[request.comparison_image_id]
+    reference_row = images_by_id[payload.reference_image_id]
+    comparison_row = images_by_id[payload.comparison_image_id]
     reference_path = ORIGINALS_DIR / reference_row["stored_name"]
     comparison_path = ORIGINALS_DIR / comparison_row["stored_name"]
     reference_hash = _require_stored_image_integrity(
@@ -1288,15 +1385,21 @@ def compare_session_images(session_id: str, request: CompareImagesRequest):
         reference_path,
         comparison_path,
     )
+    database.comparison_results.insert_one({
+        "id": comparison_id,
+        "session_id": session_id,
+        "owner_id": request.state.account["username"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
     _record_audit_event(
         session_id,
         "image_comparison_completed",
         {
             "comparison_id": comparison_id,
-            "reference_image_id": request.reference_image_id,
+            "reference_image_id": payload.reference_image_id,
             "reference_name": reference_row["original_name"],
             "reference_sha256_verified": reference_hash,
-            "comparison_image_id": request.comparison_image_id,
+            "comparison_image_id": payload.comparison_image_id,
             "comparison_name": comparison_row["original_name"],
             "comparison_sha256_verified": comparison_hash,
             "changed_pixel_percent": comparison_details["changed_pixel_percent"],

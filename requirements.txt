@@ -11,4 +11,4 @@ pytest>=8.0,<9.0
 httpx>=0.27,<1.0
 torch==2.4.1
 torchvision==0.19.1
-torch-directml==0.2.5.dev240914
+torch-directml==0.2.5.dev240914; platform_system == "Windows"

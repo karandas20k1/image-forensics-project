@@ -16,4 +16,5 @@ MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "image_forensics")
 MAX_UPLOAD_MB = int(os.getenv("FORENSICS_MAX_UPLOAD_MB", "20"))
 MAX_IMAGES_PER_SESSION = int(os.getenv("FORENSICS_MAX_IMAGES", "50"))
 MAX_IMAGE_PIXELS = int(os.getenv("FORENSICS_MAX_IMAGE_PIXELS", "40000000"))
+SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "false").strip().lower() == "true"
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "TIFF", "BMP"}

@@ -33,24 +33,24 @@ python -m uvicorn app.main:app --reload
 
 ## MongoDB Atlas configuration
 
-The app stores records in the `image_forensics` database on MongoDB Atlas.
-Copy `.env.example` to `.env`, then set `MONGODB_URI` to the connection string
-from Atlas and keep `MONGODB_DATABASE=image_forensics`. The app loads `.env`
-at startup; the real `.env` file is ignored by Git.
+The app stores records in MongoDB Atlas. For the existing project database,
+use `MONGODB_DATABASE=image_forgery_detection` so the migrated accounts remain
+available. Copy `.env.example` to `.env`, set `MONGODB_URI` to the Atlas
+connection string, and set the database name. The app loads `.env` at startup;
+the real `.env` file is ignored by Git.
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-In Atlas, create a database user with `readWrite` access to `image_forensics`
-and allow the IP address of the machine running this app under Network Access.
-URL-encode any special characters in the database user's password before
-putting it in the connection string. Never commit or share the real `.env`
-file. Existing SQLite records are not imported; the old
-`storage/forensics.sqlite3` file is left untouched. Uploaded originals,
-thumbnails, and comparison images continue to be stored under `storage` on
-the machine running the app.
+In Atlas, create a database user with `readWrite` access to the selected
+database and allow the IP address of the machine running this app under
+Network Access. URL-encode any special characters in the database user's
+password before putting it in the connection string. Never commit or share
+the real `.env` file. Existing SQLite accounts were migrated to Atlas; SQLite
+image/session records and local files were not automatically migrated. The old
+`storage/forensics.sqlite3` file is left untouched.
 
 Install the development test dependencies and run the test suite:
 
@@ -61,27 +61,72 @@ python -m pytest -q
 
 ## Configuration
 
-File storage defaults to `./storage` and is created on startup. Set `FORENSICS_DATA_DIR` to move it. Defaults allow at most 50 images per session, 20 MB per image, and 40 megapixels per image. Override with `FORENSICS_MAX_IMAGES`, `FORENSICS_MAX_UPLOAD_MB`, and `FORENSICS_MAX_IMAGE_PIXELS` environment variables. Originals, generated thumbnails, and comparison images remain on the machine running the app; application records are stored in the configured MongoDB Atlas database.
+File storage defaults to `./storage` and is created on startup. Set
+`FORENSICS_DATA_DIR` to move it. Defaults allow at most 50 images per session,
+20 MB per image, and 40 megapixels per image. Override with
+`FORENSICS_MAX_IMAGES`, `FORENSICS_MAX_UPLOAD_MB`, and
+`FORENSICS_MAX_IMAGE_PIXELS`. Originals, thumbnails, and comparison files
+are stored on the application filesystem; MongoDB stores their metadata.
 
-The API does not expose original file downloads. Thumbnail URLs are served for the local dashboard and should remain behind an authenticated boundary if deployed on a shared network. There is no authentication or retention/deletion UI in this development version; do not expose it publicly.
+The app supports public signup and authenticated accounts. New sessions and
+their images/results are restricted to their owner; administrators can access
+all sessions. Existing Atlas sessions without an owner are admin-only. The
+API does not expose original-file downloads. Set `SESSION_COOKIE_SECURE=true`
+when serving over HTTPS. Public deployment still requires protecting the
+MongoDB credential, configuring Atlas Network Access, and monitoring storage
+and service costs.
+
+## Deploy to Render
+
+The included [render.yaml](./render.yaml) creates a Docker web service with a
+10 GB persistent disk mounted at `/var/data`. The disk and the Standard web
+service are paid Render resources. The service uses one instance because a
+Render disk is attached to a single instance; do not scale it horizontally.
+
+1. Push this repository to GitHub and create a Render Blueprint from it.
+2. Set the secret `MONGODB_URI` to the Atlas connection string. Keep
+   `MONGODB_DATABASE=image_forgery_detection` to use the existing accounts.
+3. In Atlas Network Access, allow the Render service's outbound IP addresses.
+   Do not put database credentials in the repository or in image files.
+4. If the optional Supabase reference library is used, set `SUPABASE_URL` and
+   `SUPABASE_SERVICE_ROLE_KEY` as Render secrets. The reference bucket defaults
+   to `official-images`.
+5. Deploy and wait for the Render health check at `/healthz` to pass. The
+   Docker image installs Tesseract with English, Hindi, and Assamese data and
+   downloads the object-detector weights during the build. PyTorch runs on CPU.
+
+New users can register from the sign-in page. To create an administrator, use
+the Render service Shell and run `python -m app.admin_accounts <username>`;
+the command prompts for a password without echoing it. Do not expose the admin
+provisioning shell or its environment.
+
+The persistent disk keeps uploads across deploys, but local files are not
+copied automatically from a developer machine. Existing image/session
+metadata in Atlas can refer to files that were never uploaded to Render.
 
 ## Possible object changes
 
 Image comparisons also use a pretrained Faster R-CNN object detector to look
 for common COCO object categories that appear in only one of two aligned
-photos. It does not require training. The pretrained weights must already be
-cached locally; the app does not download them automatically. These are
+photos. It does not require training. The app does not download the pretrained
+weights at request time: the Docker build caches them, while local runs need
+them cached beforehand. These are
 tentative suggestions only: camera angle, cropping, lighting, occlusion, or
 missed detections can make an object appear added or missing, and uncommon or
 small objects may not be recognized.
 
 ## API
 
-- `GET /api/health` — health check
+- `GET /healthz` — public Render health check (pings MongoDB)
 - `POST /api/sessions` with `{"name":"Case 01"}` — create a session
-- `GET /api/sessions` — list sessions and image counts
-- `GET /api/sessions/{id}` — session details and image metadata
+- `GET /api/sessions` — list sessions for the signed-in user
 - `POST /api/sessions/{id}/images` — upload multiple `files` fields
+- `GET /api/sessions/{id}/images` — list image metadata
+- `GET /api/sessions/{id}/audit` — view the session audit trail
+- `GET /api/images/{id}/thumbnail` — view an authenticated thumbnail
+- `POST /api/sessions/{id}/compare` — compare two uploaded images
+
+All API routes except `/healthz` require a signed-in account.
 
 Accepted decoded formats: JPEG, PNG, WebP, TIFF, and BMP. Uploads are checked by Pillow's decoder rather than trusting the filename or declared MIME type. SHA-256 is computed from the exact original uploaded bytes. A digest establishes integrity relative to the recorded digest; it does not establish provenance or authenticity.
 
@@ -261,7 +306,10 @@ subject to their terms, but it cannot establish reliability. Do not mark a
 checkpoint validated or open the application gate until a fresh, authorized,
 independent evaluation set and pre-agreed acceptance criteria are available.
 
-The tests exercise session creation, a multi-image upload, metadata and hash recording, thumbnail generation, and rejection of invalid image data. No evaluation claims are made about comparison, anomaly detection, manipulation classification, or OCR in this milestone.
+The tests exercise session creation, account isolation, the health check,
+multi-image uploads, metadata and hash recording, thumbnail generation, and
+rejection of invalid image data. No evaluation claims are made about
+comparison, anomaly detection, manipulation classification, or OCR in this milestone.
 
 ## Milestones
 

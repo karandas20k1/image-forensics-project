@@ -38,6 +38,8 @@ def initialize_database() -> None:
     database.analysis_sessions.create_index("id", unique=True)
     database.images.create_index("id", unique=True)
     database.images.create_index([("session_id", 1), ("uploaded_at", -1)])
+    database.comparison_results.create_index("id", unique=True)
+    database.comparison_results.create_index("session_id")
     database.accounts.create_index("username", unique=True)
     database.browser_sessions.create_index("token_hash", unique=True)
     database.browser_sessions.create_index("expires_at", expireAfterSeconds=0)
