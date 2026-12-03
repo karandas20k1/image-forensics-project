@@ -78,10 +78,14 @@ and service costs.
 
 ## Deploy to Render
 
-The included [render.yaml](./render.yaml) creates a Docker web service with a
-10 GB persistent disk mounted at `/var/data`. The disk and the Standard web
-service are paid Render resources. The service uses one instance because a
-Render disk is attached to a single instance; do not scale it horizontally.
+The included [render.yaml](./render.yaml) creates a Docker web service on
+Render's Free plan. No paid disk or service plan is configured. This is for
+demonstration only: the service spins down after inactivity, and its local
+files are lost when it spins down, restarts, or redeploys. MongoDB records
+remain in Atlas, but uploaded originals, thumbnails, and comparison files do
+not; old sessions may therefore refer to files that are no longer available.
+Free-tier resource limits may also make model inference slow or cause it to
+fail.
 
 1. Push this repository to GitHub and create a Render Blueprint from it.
 2. Set the secret `MONGODB_URI` to the Atlas connection string. Keep
@@ -91,7 +95,9 @@ Render disk is attached to a single instance; do not scale it horizontally.
 4. If the optional Supabase reference library is used, set `SUPABASE_URL` and
    `SUPABASE_SERVICE_ROLE_KEY` as Render secrets. The reference bucket defaults
    to `official-images`.
-5. Deploy and wait for the Render health check at `/healthz` to pass. The
+5. Deploy and wait for the Render health check at `/healthz` to pass. After a
+   cold start, the first request can take about a minute while the service
+   starts. The
    Docker image installs Tesseract with English, Hindi, and Assamese data and
    downloads the object-detector weights during the build. PyTorch runs on CPU.
 
@@ -99,10 +105,6 @@ New users can register from the sign-in page. To create an administrator, use
 the Render service Shell and run `python -m app.admin_accounts <username>`;
 the command prompts for a password without echoing it. Do not expose the admin
 provisioning shell or its environment.
-
-The persistent disk keeps uploads across deploys, but local files are not
-copied automatically from a developer machine. Existing image/session
-metadata in Atlas can refer to files that were never uploaded to Render.
 
 ## Possible object changes
 

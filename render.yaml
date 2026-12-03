@@ -2,14 +2,10 @@ services:
   - type: web
     name: image-forensics-project
     runtime: docker
-    plan: standard
+    plan: free
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /healthz
-    disk:
-      name: image-forensics-data
-      mountPath: /var/data
-      sizeGB: 10
     envVars:
       - key: MONGODB_URI
         sync: false
