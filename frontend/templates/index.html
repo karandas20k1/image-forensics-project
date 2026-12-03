@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101a22"><title>Image Forensics Workbench</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/"><span class="brand-mark">IF</span><span>FIELDNOTE<span class="brand-sub">IMAGE FORENSICS</span></span></a>
+    <div class="side-label">WORKSPACE</div><button class="nav active"><span>▦</span> Analysis sessions</button>
+    <div class="side-foot"><span class="status-dot"></span> Local workspace <small>Private by default</small></div>
+  </aside>
+  <main class="main">
+    <header class="topbar"><span>WORKSPACE <b>/</b> SESSIONS</span><span class="local-pill">● &nbsp;LOCAL ANALYSIS</span></header>
+    <section class="intro"><div><div class="eyebrow">IMAGE EVIDENCE WORKSPACE</div><h1>Analysis sessions</h1><p>Organize related images and preserve a clear record of every source file.</p></div><button id="new-session" class="button primary">＋ &nbsp;New session</button></section>
+    <section class="metrics"><div class="metric"><span>SESSIONS</span><strong id="session-count">—</strong><small>in this workspace</small></div><div class="metric"><span>IMAGES INDEXED</span><strong id="image-count">—</strong><small>originals preserved</small></div><div class="metric"><span>ANALYSIS STATUS</span><strong class="ready">Ready</strong><small>visual comparison is next</small></div></section>
+    <section class="section-head"><div><h2>Your sessions</h2><p>Each session keeps its images and metadata together.</p></div><span id="session-caption" class="muted"></span></section>
+    <section id="sessions" class="session-grid" aria-live="polite"></section>
+    <div id="notice" class="notice" role="status"></div>
+    <footer>Visual differences describe what changed between files. They do not establish why a change occurred.</footer>
+  </main>
+  <dialog id="session-dialog"><form method="dialog" id="session-form"><div class="dialog-head"><div><div class="eyebrow">NEW WORKSPACE</div><h2>Create analysis session</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div><label for="session-name">Session name</label><input id="session-name" maxlength="120" value="Untitled analysis" required><div class="dialog-actions"><button class="button secondary" value="cancel">Cancel</button><button id="create-button" class="button primary" value="default">Create session</button></div></form></dialog>
+  <script src="/static/js/app.js" defer></script>
+</body></html>

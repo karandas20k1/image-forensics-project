@@ -1,0 +1,199 @@
+{
+  "report_version": 1,
+  "evaluated_at": "2026-11-30T07:08:20.242197+00:00",
+  "dataset": {
+    "name": "CSI-IMD gold-standard aligned subset",
+    "license": "Academic research only; educational-institute noncommercial use",
+    "source": "https://github.com/csiimd/csiimd",
+    "roots_not_recorded": true,
+    "source_archive_sha256": "ce5dc43be6a02d9313ae5e7e3b4696d8ac80399d94f5e5cb9875bc0b372771a8",
+    "archive_contents": {
+      "source_groups": 200,
+      "pristine_source_images": 200,
+      "manipulated_images": 1000,
+      "manipulations_per_source": 5,
+      "repository_pristine_count_claim": 1000,
+      "repository_count_discrepancy": "The downloaded gold-standard archive contains 200 pristine sources, not 1,000."
+    },
+    "evaluated_subset": {
+      "source_groups": 133,
+      "manipulated_images": 665,
+      "pristine_images": 133,
+      "excluded_source_groups": 67,
+      "excluded_source_group_ids": [
+        1,
+        4,
+        5,
+        25,
+        29,
+        36,
+        39,
+        40,
+        43,
+        54,
+        55,
+        60,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        110,
+        135,
+        136,
+        137,
+        138,
+        139,
+        140,
+        141,
+        142,
+        149,
+        150,
+        151,
+        152,
+        153,
+        154,
+        155,
+        156,
+        157,
+        158,
+        159,
+        160,
+        161,
+        162,
+        163,
+        164,
+        165,
+        166,
+        167,
+        168,
+        169,
+        170,
+        171,
+        172,
+        173,
+        174,
+        175,
+        176,
+        177,
+        178,
+        179,
+        180,
+        181,
+        182,
+        183,
+        184,
+        185,
+        186
+      ],
+      "exclusion_rule": "Excluded entire source groups unless all five edits, their masks, and the pristine source had exact matching dimensions; no masks were resized."
+    },
+    "alignment_check": {
+      "outside_mask_mae_at_most_5_fraction": 0.995,
+      "outside_mask_mae_median": 0.147,
+      "description": "Compared each included edited image with its pristine source outside the annotated pixel mask."
+    },
+    "training_overlap_check": {
+      "training_images_indexed": 5523,
+      "exact_sha256_source_matches": 0,
+      "perceptual_hash_max_hamming_distance": 6,
+      "perceptual_hash_source_matches": 0,
+      "description": "Compared the CSI-IMD pristine source images with all indexed IMD2020 and MISD training images."
+    }
+  },
+  "pair_count": 798,
+  "clean_image_count": 133,
+  "model": {
+    "name": "Project U-Net (research development)",
+    "quality_status": "experimental",
+    "architecture": "project manipulation U-Net",
+    "state_sha256": "b74ce12f2319c28e3679b18abf739ea0d3380e212198e6c0db7476276940172b",
+    "checkpoint_file_sha256": "3780fd623c241bef86c15d72619c02d1bf7596be6d027c8b5062c3acba3a62d1",
+    "training_dataset": [
+      "IMD2020",
+      "misd_development"
+    ],
+    "training_data_manifests": [
+      {
+        "name": "IMD2020",
+        "pair_count": 2424,
+        "pair_data_sha256": "87cf64af0ad21f7a05b2e1725ab0b71c7b3b2f2e1b4ab69e4932b94b00f6e7f2",
+        "source_provenance": null
+      },
+      {
+        "name": "misd_development",
+        "pair_count": 854,
+        "pair_data_sha256": "2ae0c79b8a2ca5cd9ba673582458764702febeb08b6be406c21284077fa8c762",
+        "source_provenance": {
+          "doi": "10.5281/zenodo.5525829",
+          "license": "CC BY 4.0 (as stated by the Zenodo record)",
+          "source_archive_md5": "6dfe4404e6e147babf3877ae43bf885a",
+          "source_archive_sha256": "1cebdd5f316ab19e444f57d256243359b3777889f117f2fad0ef2b523eef51d5"
+        }
+      }
+    ],
+    "device": "CPU",
+    "inference": "Full-resolution overlapping tiles using application inference helper."
+  },
+  "threshold_policy": "Fixed checkpoint threshold; no calibration on this benchmark.",
+  "threshold": 0.5,
+  "summary": {
+    "image_count": 798,
+    "source_folder_count": 133,
+    "threshold": 0.5,
+    "pixel_precision": 0.18457182158929022,
+    "pixel_recall": 0.010509990727363213,
+    "pixel_specificity": 0.9936921451825464,
+    "pixel_false_positive_rate": 0.006307854817453549,
+    "pixel_dice": 0.019887534469766457,
+    "pixel_iou": 0.010043638841716489,
+    "macro_image_dice": 0.04835949498446299,
+    "clean_image_count": 133,
+    "clean_image_false_positive_rate": 0.8045112781954887,
+    "counts": {
+      "tp": 293584,
+      "fp": 1297038,
+      "fn": 27640218,
+      "tn": 204325640
+    },
+    "cluster_bootstrap_95_percent_ci": {
+      "pixel_dice": [
+        0.014353,
+        0.02609
+      ],
+      "pixel_precision": [
+        0.128807,
+        0.260659
+      ],
+      "pixel_recall": [
+        0.007557,
+        0.013953
+      ],
+      "pixel_specificity": [
+        0.990927,
+        0.995749
+      ],
+      "macro_image_dice": [
+        0.037926,
+        0.059399
+      ],
+      "clean_image_false_positive_rate": [
+        0.736842,
+        0.87218
+      ]
+    }
+  },
+  "data_manifest_sha256": "2997c6d96c5be6d9fd28d27bc432357ca0b0c3cc60efc94aed52ff72e705ab20",
+  "test_split_status": "All supplied pairs were evaluated once at the frozen checkpoint threshold.",
+  "test_split_independent_external": true,
+  "independence_assertion": "Asserted by the caller; verify source provenance and overlap before interpreting this report.",
+  "limitations": [
+    "This benchmark covers only its documented manipulation types and image sources.",
+    "A successful result on one benchmark does not establish general forensic reliability.",
+    "Masks describe dataset annotations and do not establish image history or intent.",
+    "No model output establishes authenticity or manipulation by itself."
+  ]
+}

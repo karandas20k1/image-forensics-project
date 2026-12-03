@@ -1,0 +1,102 @@
+{
+  "report_version": 1,
+  "evaluated_at": "2026-11-30T16:26:46.036567+00:00",
+  "dataset": {
+    "name": "Local Image Forensic Dataset supplied test partition",
+    "license": "Unverified - README and metadata do not document a license",
+    "source": "Local C:\\Users\\Karan\\Downloads\\Image_Forensic_Dataset",
+    "roots_not_recorded": true
+  },
+  "pair_count": 33,
+  "clean_image_count": 11,
+  "model": {
+    "name": "Project U-Net (research development)",
+    "quality_status": "experimental",
+    "architecture": "project manipulation U-Net",
+    "state_sha256": "b74ce12f2319c28e3679b18abf739ea0d3380e212198e6c0db7476276940172b",
+    "checkpoint_file_sha256": "3780fd623c241bef86c15d72619c02d1bf7596be6d027c8b5062c3acba3a62d1",
+    "training_dataset": [
+      "IMD2020",
+      "misd_development"
+    ],
+    "training_data_manifests": [
+      {
+        "name": "IMD2020",
+        "pair_count": 2424,
+        "pair_data_sha256": "87cf64af0ad21f7a05b2e1725ab0b71c7b3b2f2e1b4ab69e4932b94b00f6e7f2",
+        "source_provenance": null
+      },
+      {
+        "name": "misd_development",
+        "pair_count": 854,
+        "pair_data_sha256": "2ae0c79b8a2ca5cd9ba673582458764702febeb08b6be406c21284077fa8c762",
+        "source_provenance": {
+          "doi": "10.5281/zenodo.5525829",
+          "license": "CC BY 4.0 (as stated by the Zenodo record)",
+          "source_archive_md5": "6dfe4404e6e147babf3877ae43bf885a",
+          "source_archive_sha256": "1cebdd5f316ab19e444f57d256243359b3777889f117f2fad0ef2b523eef51d5"
+        }
+      }
+    ],
+    "device": "CPU",
+    "inference": "Full-resolution overlapping tiles using application inference helper."
+  },
+  "threshold_policy": "Fixed checkpoint threshold; no calibration on this benchmark.",
+  "threshold": 0.5,
+  "summary": {
+    "image_count": 33,
+    "source_folder_count": 11,
+    "threshold": 0.5,
+    "pixel_precision": 0.0370213818872249,
+    "pixel_recall": 0.0365006000748556,
+    "pixel_specificity": 0.9747236939619398,
+    "pixel_false_positive_rate": 0.025276306038060168,
+    "pixel_dice": 0.03675914654153484,
+    "pixel_iou": 0.018723707015764035,
+    "macro_image_dice": 0.057715718236534465,
+    "clean_image_count": 11,
+    "clean_image_false_positive_rate": 0.9090909090909091,
+    "counts": {
+      "tp": 249268,
+      "fp": 6483814,
+      "fn": 6579880,
+      "tn": 250033653
+    },
+    "cluster_bootstrap_95_percent_ci": {
+      "pixel_dice": [
+        0.005526,
+        0.087793
+      ],
+      "pixel_precision": [
+        0.005214,
+        0.185114
+      ],
+      "pixel_recall": [
+        0.005147,
+        0.076158
+      ],
+      "pixel_specificity": [
+        0.938807,
+        0.997133
+      ],
+      "macro_image_dice": [
+        0.014671,
+        0.129678
+      ],
+      "clean_image_false_positive_rate": [
+        0.727273,
+        1.0
+      ]
+    }
+  },
+  "data_manifest_sha256": "ecf4da0ec8348f885aa12048d4919b1d635ab4634252fc25c39d9480c3cd5735",
+  "test_split_status": "All supplied pairs were evaluated once at the frozen checkpoint threshold.",
+  "test_split_independent_external": true,
+  "independence_assertion": "Asserted by the caller; verify source provenance and overlap before interpreting this report.",
+  "limitations": [
+    "This benchmark covers only its documented manipulation types and image sources.",
+    "A successful result on one benchmark does not establish general forensic reliability.",
+    "Masks describe dataset annotations and do not establish image history or intent.",
+    "No model output establishes authenticity or manipulation by itself."
+  ]
+}

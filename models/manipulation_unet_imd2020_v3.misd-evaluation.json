@@ -1,0 +1,265 @@
+{
+  "report_version": 1,
+  "evaluation_type": "independent cross-dataset external evaluation",
+  "evaluated_at": "2026-11-23T14:30:19.540369+00:00",
+  "dataset": {
+    "name": "Multiple Image Splicing Dataset (MISD)",
+    "doi": "10.5281/zenodo.5525829",
+    "record_url": "https://zenodo.org/records/5525829",
+    "license": "CC BY 4.0 (as stated by the Zenodo record)",
+    "archive_md5": "6dfe4404e6e147babf3877ae43bf885a",
+    "archive_sha256": "1cebdd5f316ab19e444f57d256243359b3777889f117f2fad0ef2b523eef51d5",
+    "dataset_summary": {
+      "authentic_images": 619,
+      "evaluated_images": 854,
+      "matched_spliced_images": 235,
+      "component_masks": 590,
+      "spliced_images_in_archive": 303,
+      "spliced_images_without_exact_mask_pair": 68,
+      "missing_mask_examples": [
+        "Sp_D_ani_00018_ani_00019_ani_00074_pla_00082_231.jpg",
+        "Sp_D_ani_0001_ani_0001_ani_0001_ani_0010_ani0010_ani_0010_ani_0076_107.jpg",
+        "Sp_D_ani_0001_art_0014_sec_0077_292.jpg",
+        "Sp_D_ani_00048_cha_00051_sec_00086_199.jpg",
+        "Sp_D_ani_00061_sec_00059_arc_00100_173.jpg",
+        "Sp_D_ani_0018_ani_0051_ani_0050_262.jpg",
+        "Sp_D_ani_0045_ani_0030_ani_0011_259.jpg",
+        "Sp_D_ani_0054_ani_0055_ani_0050_295.jpg",
+        "Sp_D_ani_0063_ani_0062_ani_0065_263.jpg",
+        "Sp_D_ani_0083_cha_0045_txt_0076_288.jpg",
+        "Sp_D_ani_0086_ani_0070_pla_0080_277.jpg",
+        "Sp_D_ani_0096_ani_0061_txt_0049_293.jpg",
+        "Sp_D_ani_10157_ani_30579_ani30738_ani20005_23.jpg",
+        "Sp_D_arc_00024_arc_00025_cha_00045_235.jpg",
+        "Sp_D_arc_0054_arc_0006_ani_0078_ani_0010_267.jpg",
+        "Sp_D_arc_0054_art_0001_ani_0007_sec_0032_264.jpg",
+        "Sp_D_arc_0054_sec_0027_ani_0005_258.jpg",
+        "Sp_D_arc_0069_cha_0077_ani_0083_ani_0063_102.jpg",
+        "Sp_D_arc_0073_arc_0071_cha_0095_296.jpg",
+        "Sp_D_art_0010_cha_0045_sec_0075_294.jpg"
+      ],
+      "mean_gt_to_spliced_alignment_mae": 0.8029788178332309,
+      "authentic_images_in_archive": 619
+    },
+    "manifest_sha256": "b4a95d6d62fb8c66fdfaebe864b53ce63a3f26f0014a4ee7252660be93796896"
+  },
+  "model": {
+    "name": "Project U-Net (IMD2020-trained)",
+    "architecture": "project manipulation U-Net",
+    "state_sha256": "d72d08912229bf62bc99fed5b733862304511c37fbe7758078e406b342247832",
+    "checkpoint_sha256": "a3ad8ed72838a3c1b77dca8e81713b982ac3cd8736f2b5d98a81b2f8ac50b9b0",
+    "threshold": 0.5,
+    "threshold_source": "fixed checkpoint default; not calibrated on MISD",
+    "device": "CPU",
+    "inference": "full-resolution overlapping tiles using application inference helper"
+  },
+  "metrics_at_fixed_threshold": {
+    "image_count": 854,
+    "source_folder_count": 69,
+    "threshold": 0.5,
+    "pixel_precision": 0.055325554287148075,
+    "pixel_recall": 0.8482381670869231,
+    "pixel_specificity": 0.3441283844904056,
+    "pixel_false_positive_rate": 0.6558716155095944,
+    "pixel_dice": 0.10387589862557144,
+    "pixel_iou": 0.0547832805617922,
+    "macro_image_dice": 0.09328988238238697,
+    "clean_image_count": 619,
+    "clean_image_false_positive_rate": 1.0,
+    "counts": {
+      "tp": 3477673,
+      "fp": 59380676,
+      "fn": 622205,
+      "tn": 31156366
+    },
+    "source_cluster_bootstrap_95_percent_ci": {
+      "pixel_dice": [
+        0.065989,
+        0.111617
+      ],
+      "pixel_precision": [
+        0.03423,
+        0.059796
+      ],
+      "pixel_recall": [
+        0.836613,
+        0.934095
+      ],
+      "pixel_specificity": [
+        0.293404,
+        0.372521
+      ],
+      "macro_image_dice": [
+        0.061002,
+        0.099798
+      ],
+      "clean_image_false_positive_rate": [
+        1.0,
+        1.0
+      ]
+    },
+    "tampered_pixel_metrics": {
+      "image_count": 235,
+      "pixel_precision": 0.22493411100500801,
+      "pixel_recall": 0.8482381670869231,
+      "pixel_dice": 0.35557701578622064,
+      "macro_image_dice": 0.3390194023598233
+    },
+    "authentic_pixel_metrics": {
+      "image_count": 619,
+      "pixel_specificity": 0.33742672866667,
+      "pixel_false_positive_rate": 0.66257327133333,
+      "clean_image_false_positive_rate": 1.0
+    },
+    "image_detection": {
+      "tampered_image_sensitivity": 1.0,
+      "authentic_image_false_alert_rate": 1.0
+    }
+  },
+  "threshold_curve_descriptive_only": {
+    "used_to_select_or_tune_threshold": false,
+    "points": [
+      {
+        "threshold": 0.05,
+        "pixel_precision": 0.04332218335085292,
+        "pixel_recall": 1.0,
+        "pixel_dice": 0.08304660639288708,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.1,
+        "pixel_precision": 0.04332218335085292,
+        "pixel_recall": 1.0,
+        "pixel_dice": 0.08304660639288708,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.15,
+        "pixel_precision": 0.043324106996482974,
+        "pixel_recall": 1.0,
+        "pixel_dice": 0.08305014080658833,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.2,
+        "pixel_precision": 0.0435793198750013,
+        "pixel_recall": 0.9997709687946812,
+        "pixel_dice": 0.08351814213114596,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.25,
+        "pixel_precision": 0.04424634369647961,
+        "pixel_recall": 0.9975750497941646,
+        "pixel_dice": 0.08473438689588927,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.3,
+        "pixel_precision": 0.04513657205700595,
+        "pixel_recall": 0.9937810344600498,
+        "pixel_dice": 0.08635115814654462,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.35,
+        "pixel_precision": 0.04661334828376346,
+        "pixel_recall": 0.983792688465364,
+        "pixel_dice": 0.08900932174492106,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.4,
+        "pixel_precision": 0.048701052356876426,
+        "pixel_recall": 0.9636116001500532,
+        "pixel_dice": 0.0927162154387475,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.45,
+        "pixel_precision": 0.05186924061916732,
+        "pixel_recall": 0.921923774317187,
+        "pixel_dice": 0.09821283445068558,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.5,
+        "pixel_precision": 0.055325554287148075,
+        "pixel_recall": 0.8482381670869231,
+        "pixel_dice": 0.10387589862557144,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.55,
+        "pixel_precision": 0.05821546903643423,
+        "pixel_recall": 0.7327774143523295,
+        "pixel_dice": 0.1078618576012143,
+        "authentic_image_false_alert_rate": 1.0
+      },
+      {
+        "threshold": 0.6,
+        "pixel_precision": 0.06411196763260936,
+        "pixel_recall": 0.5091375889721597,
+        "pixel_dice": 0.11388342912311399,
+        "authentic_image_false_alert_rate": 0.9983844911147012
+      },
+      {
+        "threshold": 0.65,
+        "pixel_precision": 0.07520783854197043,
+        "pixel_recall": 0.24533754419033932,
+        "pixel_dice": 0.11512445604096828,
+        "authentic_image_false_alert_rate": 0.9951534733441034
+      },
+      {
+        "threshold": 0.7,
+        "pixel_precision": 0.06986666552057079,
+        "pixel_recall": 0.10309087246010736,
+        "pixel_dice": 0.08328767382429761,
+        "authentic_image_false_alert_rate": 0.9919224555735057
+      },
+      {
+        "threshold": 0.75,
+        "pixel_precision": 0.0583904563665578,
+        "pixel_recall": 0.031740700576943996,
+        "pixel_dice": 0.04112571179450828,
+        "authentic_image_false_alert_rate": 0.9822294022617124
+      },
+      {
+        "threshold": 0.8,
+        "pixel_precision": 0.04391348379833979,
+        "pixel_recall": 0.007583152474293138,
+        "pixel_dice": 0.012932986207379956,
+        "authentic_image_false_alert_rate": 0.9418416801292407
+      },
+      {
+        "threshold": 0.85,
+        "pixel_precision": 0.030645279579242932,
+        "pixel_recall": 0.0014268717264269814,
+        "pixel_dice": 0.0027267820336293793,
+        "authentic_image_false_alert_rate": 0.8529886914378029
+      },
+      {
+        "threshold": 0.9,
+        "pixel_precision": 0.021740929783418402,
+        "pixel_recall": 0.00019220084109819853,
+        "pixel_dice": 0.0003810331559288735,
+        "authentic_image_false_alert_rate": 0.6025848142164781
+      },
+      {
+        "threshold": 0.95,
+        "pixel_precision": 0.017126546146527116,
+        "pixel_recall": 1.3171123628556753e-05,
+        "pixel_dice": 2.6322004391387732e-05,
+        "authentic_image_false_alert_rate": 0.25040387722132473
+      }
+    ]
+  },
+  "limitations": [
+    "MISD is one external synthetic multi-splicing benchmark; it does not represent every manipulation type or real-world distribution.",
+    "Only spliced files with exact stem-matched, dimension-validated masks are scored; unmatched spliced files are listed in the dataset summary.",
+    "The archive provides separate masks per inserted component; masks were unioned and resized with nearest-neighbor interpolation after checking that the paired reference image matches the spliced image geometry.",
+    "Bootstrap clusters are linked using source IDs parsed from filenames; this may not recover every dependency among images.",
+    "A single benchmark cannot establish operational or forensic reliability; additional independently sourced datasets and expert-reviewed cases are required.",
+    "Mask overlap is not proof of manipulation history, intent, or authenticity."
+  ]
+}

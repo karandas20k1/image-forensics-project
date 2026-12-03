@@ -1,0 +1,24 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f2f6fc; color: #142b4d; font: 15px Arial, sans-serif; }
+.account-shell { max-width: 1120px; margin: 34px auto; padding: 0 22px; }
+header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.back-link { color: #286fc5; font-weight: 700; text-decoration: none; }
+button { padding: 10px 15px; border: 1px solid #d7e1ed; border-radius: 9px; background: #fff; color: #344a68; font-weight: 700; cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+.account-card { padding: 30px; border: 1px solid #dce6f3; border-radius: 15px; background: #fff; box-shadow: 0 10px 30px #20385a0a; }
+.eyebrow { color: #367cf0; font-size: 11px; font-weight: 700; letter-spacing: .15em; }
+h1 { margin: 7px 0; font-size: 28px; }
+.account-card > p { color: #71809a; line-height: 1.5; }
+.history-actions { display: flex; align-items: center; gap: 10px; margin-top: 24px; padding: 12px; border: 1px solid #e0e8f2; border-radius: 10px; background: #f8fbff; }
+.select-all { display: flex; align-items: center; gap: 7px; color: #2d476a; font-weight: 700; cursor: pointer; }
+.select-all input, .history-select { width: 16px; height: 16px; accent-color: #286fc5; cursor: pointer; }
+#selected-history-count { margin-right: auto; color: #71809a; font-size: 13px; }
+.danger-button { border-color: #e7b9bb; color: #b5353d; }
+.danger-button:hover:not(:disabled) { background: #fff4f4; }
+#history-message { min-height: 19px; margin: 10px 0 0; color: #6e7f97; font-size: 13px; }
+.history-list { display: grid; gap: 9px; margin-top: 12px; }
+.history-item { display: grid; grid-template-columns: 24px minmax(180px, .8fr) minmax(180px, 1.2fr) auto; align-items: center; gap: 12px; padding: 13px; border: 1px solid #e3eaf3; border-radius: 10px; background: #fbfcfe; }
+.history-item:has(.history-select:checked) { border-color: #95bff1; background: #f2f7ff; }
+.history-item strong { color: #2b4262; }.history-item span { color: #687b94; }.history-item time { color: #8190a5; font-size: 12px; }
+.empty { padding: 18px; border: 1px dashed #d8e2ef; border-radius: 10px; color: #75859a; }
+@media (max-width: 720px) { .account-shell { margin: 18px auto; padding: 0 12px; }.account-card { padding: 20px; }.history-actions { flex-wrap: wrap; } #selected-history-count { margin-right: 0; }.history-item { grid-template-columns: 24px 1fr; gap: 7px; }.history-item span, .history-item time { grid-column: 2; } }
