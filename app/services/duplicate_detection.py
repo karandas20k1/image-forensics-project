@@ -1,7 +1,8 @@
 """Group exact copies, likely photo reuses, and images of similar scenes."""
 
-import sqlite3
+
 from pathlib import Path
+from typing import Sequence
 
 import cv2
 import numpy as np
@@ -137,7 +138,7 @@ def _pair_reason(match_type: str, hash_distance: int, features: dict) -> str:
 
 
 def find_duplicate_candidates(
-    images: list[sqlite3.Row], originals_dir: Path
+    images: list[Sequence], originals_dir: Path
 ) -> dict:
     """Group exact copies, likely modified copies, and possible similar scenes.
 

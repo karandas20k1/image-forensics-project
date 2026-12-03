@@ -1,17 +1,16 @@
-import sqlite3
-
+import mongomock
 from fastapi.testclient import TestClient
 
+from app import database
 from app import main
 from app.auth import create_account, verify_password
 
 
 def test_admin_can_create_admin_accounts_but_regular_users_cannot(tmp_path, monkeypatch):
-    database_path = tmp_path / "forensics.sqlite3"
-    monkeypatch.setattr(main, "DATABASE_PATH", database_path)
+    monkeypatch.setattr(database, "_client", mongomock.MongoClient())
 
     with TestClient(main.app) as client:
-        create_account(database_path, "primary-admin", "primary-password-123", role="admin")
+        create_account("primary-admin", "primary-password-123", role="admin")
         login = client.post(
             "/api/auth/login",
             json={"username": "primary-admin", "password": "primary-password-123"},
@@ -31,20 +30,14 @@ def test_admin_can_create_admin_accounts_but_regular_users_cannot(tmp_path, monk
         assert created.json() == {"created": True, "username": "new-admin"}
         assert "new-admin-password-123" not in created.text
 
-        with sqlite3.connect(database_path) as database:
-            row = database.execute(
-                "SELECT password_hash, role FROM accounts WHERE username = ?",
-                ("new-admin",),
-            ).fetchone()
-            audit = database.execute(
-                "SELECT event_type, actor, details_json FROM audit_events"
-            ).fetchone()
-        assert row[1] == "admin"
-        assert row[0] != "new-admin-password-123"
-        assert verify_password("new-admin-password-123", row[0])
-        assert audit[0] == "administrator_account_created"
-        assert audit[1] == "primary-admin"
-        assert "new-admin-password-123" not in audit[2]
+        db = database.get_database()
+        row = db.accounts.find_one({"username": "new-admin"})
+        audit = db.audit_events.find_one({"event_type": "administrator_account_created"})
+        assert row["role"] == "admin"
+        assert row["password_hash"] != "new-admin-password-123"
+        assert verify_password("new-admin-password-123", row["password_hash"])
+        assert audit["actor"] == "primary-admin"
+        assert "new-admin-password-123" not in str(audit["details"])
         overview = client.get("/api/admin/overview").json()
         assert overview["stats"]["audit_events"] == 1
         assert "pending_reviews" not in overview["stats"]
@@ -62,7 +55,7 @@ def test_admin_can_create_admin_accounts_but_regular_users_cannot(tmp_path, monk
         )
         assert short_password.status_code == 400
 
-        create_account(database_path, "regular-user", "regular-password-123", role="user")
+        create_account("regular-user", "regular-password-123", role="user")
         user_login = client.post(
             "/api/auth/login",
             json={"username": "regular-user", "password": "regular-password-123"},

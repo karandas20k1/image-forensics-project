@@ -1,51 +1,72 @@
-"""Small SQLite persistence layer for analysis sessions and uploaded images."""
+"""MongoDB client and collection/index setup."""
 
-from pathlib import Path
-import sqlite3
-from contextlib import contextmanager
+import time
+from datetime import datetime, timedelta, timezone
 
-from app.settings import DATA_DIR
+from pymongo import MongoClient
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
-DB_PATH = DATA_DIR / "forensics.sqlite3"
+from app.settings import MONGODB_DATABASE, MONGODB_URI
+
+_client = MongoClient(
+    MONGODB_URI,
+    appname="ImageForensicsWorkbench",
+    serverSelectionTimeoutMS=5000,
+)
+
+
+def get_database():
+    return _client[MONGODB_DATABASE]
 
 
 def initialize_database() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with connect() as db:
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS images (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                original_name TEXT NOT NULL,
-                stored_name TEXT NOT NULL,
-                thumbnail_name TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                media_type TEXT NOT NULL,
-                image_format TEXT NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                uploaded_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS images_by_session ON images(session_id);
-        """)
+    _client.admin.command("ping")
+    database = get_database()
+    database.analysis_sessions.create_index("id", unique=True)
+    database.images.create_index("id", unique=True)
+    database.images.create_index([("session_id", 1), ("uploaded_at", -1)])
+    database.accounts.create_index("username", unique=True)
+    database.browser_sessions.create_index("token_hash", unique=True)
+    database.browser_sessions.create_index("expires_at", expireAfterSeconds=0)
+    database.audit_events.create_index("id", unique=True)
+    database.audit_events.create_index([("session_id", 1), ("sequence", 1)], unique=True)
+    database.audit_events.create_index([("actor", 1), ("occurred_at", -1)])
+    database.ocr_review_cases.create_index("id", unique=True)
+    database.ocr_review_cases.create_index([("status", 1), ("created_at", -1)])
 
 
-@contextmanager
-def connect():
-    db = sqlite3.connect(DB_PATH)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
+def close_database() -> None:
+    _client.close()
+
+
+def acquire_audit_lock(session_id: str, owner: str, timeout_seconds: float = 10) -> bool:
+    locks = get_database().audit_locks
+    now = datetime.now(timezone.utc)
     try:
-        yield db
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
+        locks.update_one(
+            {"_id": session_id},
+            {"$setOnInsert": {"locked_until": now - timedelta(seconds=1)}},
+            upsert=True,
+        )
+    except DuplicateKeyError:
+        pass
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        now = datetime.now(timezone.utc)
+        lock = locks.find_one_and_update(
+            {"_id": session_id, "locked_until": {"$lte": now}},
+            {"$set": {"owner": owner, "locked_until": now + timedelta(seconds=30)}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if lock and lock.get("owner") == owner:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def release_audit_lock(session_id: str, owner: str) -> None:
+    get_database().audit_locks.update_one(
+        {"_id": session_id, "owner": owner},
+        {"$set": {"locked_until": datetime.now(timezone.utc)}},
+    )

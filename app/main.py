@@ -1,25 +1,35 @@
 import hashlib
 import html
 import json
-import sqlite3
+import os
 import uuid
 from contextvars import ContextVar
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pymongo.errors import DuplicateKeyError
+
 from app.auth import (
-    SESSION_COOKIE, create_account, delete_session, get_account_for_token,
+    SESSION_COOKIE, create_account, delete_session as delete_login_session, get_account_for_token,
     new_session, verify_password,
 )
+from app.database import (
+    acquire_audit_lock,
+    close_database,
+    get_database,
+    initialize_database,
+    release_audit_lock,
+)
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
 from app.services.ocr_analysis import (
     OCRAnalysisError,
     compare_image_texts,
     extract_text,
 )
-from datetime import datetime, timezone
-from pathlib import Path
-
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
 from app.services.image_comparison import (
     ImageComparisonError,
@@ -49,11 +59,10 @@ from app.services.official_document_verification import (
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-STORAGE_DIR = PROJECT_DIR / "storage"
+STORAGE_DIR = Path(os.getenv("FORENSICS_DATA_DIR", PROJECT_DIR / "storage"))
 THUMBNAILS_DIR = STORAGE_DIR / "thumbnails"
 ORIGINALS_DIR = STORAGE_DIR / "originals"
 COMPARISONS_DIR = STORAGE_DIR / "comparisons"
-DATABASE_PATH = STORAGE_DIR / "forensics.sqlite3"
 STATIC_DIR = PROJECT_DIR / "frontend" / "static"
 REFERENCE_LIBRARY_SESSION_ID = "official-image-library"
 REFERENCE_MIME_TYPES = {
@@ -109,7 +118,7 @@ async def require_signed_in_account(request: Request, call_next):
     path = request.url.path
     if path.startswith("/static/") or path in {"/auth", "/api/auth/register", "/api/auth/login"}:
         return await call_next(request)
-    account = get_account_for_token(DATABASE_PATH, request.cookies.get(SESSION_COOKIE))
+    account = get_account_for_token(request.cookies.get(SESSION_COOKIE))
     request.state.account = account
     CURRENT_ACTOR.set(account["username"] if account else "Unauthenticated")
     if path.startswith("/api/") and not path.startswith("/api/auth/") and not account:
@@ -132,99 +141,12 @@ async def require_signed_in_account(request: Request, call_next):
 @app.on_event("startup")
 def create_database():
     STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    initialize_database()
 
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.execute("PRAGMA foreign_keys = ON")
 
-        database.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                module_key TEXT NOT NULL DEFAULT 'manipulation'
-            )
-            """
-        )
-
-        database.execute(
-            """
-            CREATE TABLE IF NOT EXISTS images (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                original_name TEXT NOT NULL,
-                stored_name TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                image_format TEXT NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                uploaded_at TEXT NOT NULL,
-                ocr_task TEXT NOT NULL DEFAULT '',
-                FOREIGN KEY (session_id)
-                    REFERENCES sessions (id)
-                    ON DELETE CASCADE
-            )
-            """
-        )
-
-        database.execute(
-            """
-            CREATE TABLE IF NOT EXISTS audit_events (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                session_name TEXT NOT NULL,
-                image_id TEXT,
-                event_type TEXT NOT NULL,
-                actor TEXT NOT NULL,
-                occurred_at TEXT NOT NULL,
-                details_json TEXT NOT NULL,
-                previous_hash TEXT NOT NULL,
-                event_hash TEXT NOT NULL UNIQUE
-            )
-            """
-        )
-        database.execute(
-            "CREATE INDEX IF NOT EXISTS audit_events_session ON audit_events(session_id, occurred_at)"
-        )
-        session_columns = {
-            row[1] for row in database.execute("PRAGMA table_info(sessions)").fetchall()
-        }
-        if "module_key" not in session_columns:
-            database.execute(
-                "ALTER TABLE sessions ADD COLUMN module_key TEXT NOT NULL DEFAULT 'manipulation'"
-            )
-        image_columns = {
-            row[1] for row in database.execute("PRAGMA table_info(images)").fetchall()
-        }
-        if "ocr_task" not in image_columns:
-            database.execute("ALTER TABLE images ADD COLUMN ocr_task TEXT NOT NULL DEFAULT ''")
-        # Older OCR uploads become verification-only records rather than being
-        # silently shared with Extract Text and Compare Versions.
-        database.execute(
-            "UPDATE images SET ocr_task = 'official' WHERE ocr_task = '' AND session_id IN (SELECT id FROM sessions WHERE module_key = 'ocr')"
-        )
-        database.execute("CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user','admin')), created_at TEXT NOT NULL)")
-        database.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES accounts(username) ON DELETE CASCADE, expires_at TEXT NOT NULL)")
-        database.execute(
-            """
-            CREATE TABLE IF NOT EXISTS ocr_review_cases (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                image_id TEXT NOT NULL,
-                submitted_name TEXT NOT NULL,
-                outcome TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
-                details_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                reviewed_by TEXT,
-                reviewed_at TEXT,
-                review_note TEXT NOT NULL DEFAULT ''
-            )
-            """
-        )
-        database.execute("CREATE INDEX IF NOT EXISTS ocr_review_cases_status ON ocr_review_cases(status, created_at)")
-
+@app.on_event("shutdown")
+def shutdown_database():
+    close_database()
 
 
 def _record_audit_event(
@@ -238,18 +160,20 @@ def _record_audit_event(
     event_id = str(uuid.uuid4())
     occurred_at = datetime.now(timezone.utc).isoformat()
     details_json = json.dumps(details or {}, sort_keys=True, ensure_ascii=False)
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.execute("BEGIN IMMEDIATE")
+    owner = str(uuid.uuid4())
+    if not acquire_audit_lock(session_id, owner):
+        raise RuntimeError(f"Timed out waiting to append the audit chain for session {session_id}.")
+    try:
+        database = get_database()
         if session_name is None:
-            row = database.execute(
-                "SELECT name FROM sessions WHERE id = ?", (session_id,)
-            ).fetchone()
-            session_name = row[0] if row else "Deleted session"
-        previous = database.execute(
-            "SELECT event_hash FROM audit_events WHERE session_id = ? ORDER BY rowid DESC LIMIT 1",
-            (session_id,),
-        ).fetchone()
-        previous_hash = previous[0] if previous else "0" * 64
+            row = database.analysis_sessions.find_one({"id": session_id}, {"name": 1})
+            session_name = row["name"] if row else "Deleted session"
+        previous = database.audit_events.find_one(
+            {"session_id": session_id},
+            sort=[("sequence", -1)],
+            projection={"event_hash": 1, "sequence": 1},
+        )
+        previous_hash = previous["event_hash"] if previous else "0" * 64
         event = {
             "id": event_id,
             "session_id": session_id,
@@ -262,18 +186,14 @@ def _record_audit_event(
         }
         canonical = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         event_hash = hashlib.sha256((previous_hash + canonical).encode("utf-8")).hexdigest()
-        database.execute(
-            """
-            INSERT INTO audit_events (
-                id, session_id, session_name, image_id, event_type, actor,
-                occurred_at, details_json, previous_hash, event_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                event_id, session_id, session_name, image_id, event_type,
-                event["actor"], occurred_at, details_json, previous_hash, event_hash,
-            ),
-        )
+        database.audit_events.insert_one({
+            **event,
+            "sequence": (previous["sequence"] if previous else 0) + 1,
+            "previous_hash": previous_hash,
+            "event_hash": event_hash,
+        })
+    finally:
+        release_audit_lock(session_id, owner)
     return {**event, "previous_hash": previous_hash, "event_hash": event_hash}
 
 
@@ -334,10 +254,10 @@ def register_account(request: AccountRequest, response: Response):
     if len(request.password) < 8 or len(request.password) > 256:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
     try:
-        create_account(DATABASE_PATH, username, request.password, role="user")
-    except sqlite3.IntegrityError as error:
+        create_account(username, request.password, role="user")
+    except DuplicateKeyError as error:
         raise HTTPException(status_code=409, detail="That username already has an account.") from error
-    token = new_session(DATABASE_PATH, username)
+    token = new_session(username)
     response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=12 * 60 * 60, path="/")
     return {"redirect": "/"}
 
@@ -345,19 +265,20 @@ def register_account(request: AccountRequest, response: Response):
 @app.post("/api/auth/login")
 def login_account(request: AccountRequest, response: Response):
     username = request.username.strip().casefold()
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        account = database.execute("SELECT username, password_hash, role FROM accounts WHERE username = ?", (username,)).fetchone()
+    account = get_database().accounts.find_one(
+        {"username": username},
+        {"_id": 0, "username": 1, "password_hash": 1, "role": 1},
+    )
     if not account or not verify_password(request.password, account["password_hash"]):
         raise HTTPException(status_code=401, detail="Username or password is incorrect.")
-    token = new_session(DATABASE_PATH, username)
+    token = new_session(username)
     response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=12 * 60 * 60, path="/")
     return {"redirect": "/admin" if account["role"] == "admin" else "/"}
 
 
 @app.post("/api/auth/logout")
 def logout_account(request: Request, response: Response):
-    delete_session(DATABASE_PATH, request.cookies.get(SESSION_COOKIE))
+    delete_login_session(request.cookies.get(SESSION_COOKIE))
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"redirect": "/auth"}
 
@@ -448,15 +369,11 @@ def account_page(request: Request):
 @app.get("/api/account/history")
 def account_history(request: Request):
     username = request.state.account["username"]
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        rows = database.execute(
-            "SELECT id,event_type,session_name,occurred_at,details_json FROM audit_events WHERE actor=? ORDER BY occurred_at DESC LIMIT 100",
-            (username,),
-        ).fetchall()
-    events = []
-    for row in rows:
-        events.append({"id": row["id"], "event_type": row["event_type"], "session_name": row["session_name"], "occurred_at": row["occurred_at"], "details": json.loads(row["details_json"])})
+    rows = get_database().audit_events.find(
+        {"actor": username},
+        {"_id": 0, "id": 1, "event_type": 1, "session_name": 1, "occurred_at": 1, "details": 1},
+    ).sort("occurred_at", -1).limit(100)
+    events = list(rows)
     return {"username": username, "events": events}
 
 
@@ -470,40 +387,39 @@ def delete_account_history(request: Request, payload: AccountHistoryDeleteReques
     if len(event_ids) > 100:
         raise HTTPException(status_code=400, detail="Delete up to 100 history entries at a time.")
 
-    with sqlite3.connect(DATABASE_PATH) as database:
-        if payload.delete_all:
-            cursor = database.execute("DELETE FROM audit_events WHERE actor = ?", (username,))
-        else:
-            placeholders = ",".join("?" for _ in event_ids)
-            cursor = database.execute(
-                f"DELETE FROM audit_events WHERE actor = ? AND id IN ({placeholders})",
-                (username, *event_ids),
-            )
-    return {"deleted": cursor.rowcount}
+    query = {"actor": username}
+    if not payload.delete_all:
+        query["id"] = {"$in": event_ids}
+    result = get_database().audit_events.delete_many(query)
+    return {"deleted": result.deleted_count}
 
 
 @app.get("/api/admin/overview")
 def admin_overview(request: Request):
     _require_admin(request)
-    with sqlite3.connect(DATABASE_PATH) as database:
-        sessions, images, events = (
-            database.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
-            database.execute("SELECT COUNT(*) FROM images").fetchone()[0],
-            database.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0],
-        )
-        recent = database.execute("SELECT occurred_at,event_type,session_name,actor FROM audit_events ORDER BY occurred_at DESC LIMIT 12").fetchall()
-    return {"stats": {"sessions": sessions, "images": images, "audit_events": events}, "activity": [dict(zip(("occurred_at", "event_type", "session_name", "actor"), row)) for row in recent]}
+    database = get_database()
+    sessions = database.analysis_sessions.count_documents({})
+    images = database.images.count_documents({})
+    events = database.audit_events.count_documents({})
+    recent = database.audit_events.find(
+        {},
+        {"_id": 0, "occurred_at": 1, "event_type": 1, "session_name": 1, "actor": 1},
+    ).sort("occurred_at", -1).limit(12)
+    return {"stats": {"sessions": sessions, "images": images, "audit_events": events}, "activity": list(recent)}
 
 
 @app.get("/api/admin/ocr-review-queue")
 def get_ocr_review_queue(request: Request):
     _require_admin(request)
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        rows = database.execute(
-            "SELECT id, submitted_name, outcome, status, details_json, created_at, reviewed_by, reviewed_at, review_note FROM ocr_review_cases ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100"
-        ).fetchall()
-    return {"cases": [{**dict(row), "details": json.loads(row["details_json"])} for row in rows]}
+    collection = get_database().ocr_review_cases
+    fields = {
+        "_id": 0, "id": 1, "submitted_name": 1, "outcome": 1, "status": 1,
+        "details": 1, "created_at": 1, "reviewed_by": 1, "reviewed_at": 1, "review_note": 1,
+    }
+    pending = list(collection.find({"status": "pending"}, fields).sort("created_at", -1).limit(100))
+    remaining = 100 - len(pending)
+    reviewed = list(collection.find({"status": {"$ne": "pending"}}, fields).sort("created_at", -1).limit(remaining))
+    return {"cases": pending + reviewed}
 
 
 @app.post("/api/admin/ocr-review-queue/{case_id}")
@@ -513,12 +429,16 @@ def decide_ocr_review_case(case_id: str, request: Request, payload: dict):
     note = str(payload.get("note", "")).strip()[:500]
     if decision not in {"approved", "rejected", "escalated"}:
         raise HTTPException(status_code=400, detail="Choose Approved, Rejected, or Escalated.")
-    with sqlite3.connect(DATABASE_PATH) as database:
-        cursor = database.execute(
-            "UPDATE ocr_review_cases SET status=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
-            (decision, request.state.account["username"], datetime.now(timezone.utc).isoformat(), note, case_id),
-        )
-    if not cursor.rowcount:
+    result = get_database().ocr_review_cases.update_one(
+        {"id": case_id},
+        {"$set": {
+            "status": decision,
+            "reviewed_by": request.state.account["username"],
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+            "review_note": note,
+        }},
+    )
+    if not result.matched_count:
         raise HTTPException(status_code=404, detail="Review case not found.")
     return {"updated": True}
 
@@ -538,8 +458,8 @@ def create_administrator_account(payload: AccountRequest, request: Request):
     if not 10 <= len(payload.password) <= 256:
         raise HTTPException(status_code=400, detail="Password must be between 10 and 256 characters.")
     try:
-        create_account(DATABASE_PATH, username, payload.password, role="admin")
-    except sqlite3.IntegrityError as error:
+        create_account(username, payload.password, role="admin")
+    except DuplicateKeyError as error:
         raise HTTPException(status_code=409, detail="An account with that username already exists.") from error
     _record_audit_event(
         REFERENCE_LIBRARY_SESSION_ID,
@@ -876,19 +796,10 @@ def module_page(module_key: str):
 def list_sessions(module_key: str = "manipulation"):
     if module_key not in {"manipulation", "duplicates", "ocr"}:
         raise HTTPException(status_code=400, detail="Choose a valid analysis module.")
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        rows = database.execute(
-            """
-            SELECT id, name, created_at, module_key
-            FROM sessions
-            WHERE module_key = ?
-            ORDER BY created_at DESC
-            """,
-            (module_key,),
-        ).fetchall()
-
-    return [dict(row) for row in rows]
+    return list(get_database().analysis_sessions.find(
+        {"module_key": module_key},
+        {"_id": 0, "id": 1, "name": 1, "created_at": 1, "module_key": 1},
+    ).sort("created_at", -1))
 
 
 @app.post("/api/sessions", status_code=201)
@@ -899,14 +810,12 @@ def create_session(request: NewSession):
     session_id = str(uuid.uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
 
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.execute(
-            """
-            INSERT INTO sessions (id, name, created_at, module_key)
-            VALUES (?, ?, ?, ?)
-            """,
-            (session_id, name, created_at, request.module_key),
-        )
+    get_database().analysis_sessions.insert_one({
+        "id": session_id,
+        "name": name,
+        "created_at": created_at,
+        "module_key": request.module_key,
+    })
 
     _record_audit_event(
         session_id,
@@ -940,86 +849,69 @@ def remove_image_files(images):
 
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.execute("PRAGMA foreign_keys = ON")
-        image_rows = database.execute(
-            "SELECT id, stored_name, original_name, sha256 FROM images WHERE session_id = ?",
-            (session_id,),
-        ).fetchall()
-        session = database.execute(
-            "SELECT id, name FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session is None:
-            raise HTTPException(status_code=404, detail="Analysis session not found.")
-        _record_audit_event(
-            session_id,
-            "session_deleted",
-            {
-                "images_deleted": len(image_rows),
-                "files": [
-                    {"name": row[2], "sha256": row[3]}
-                    for row in image_rows
-                ],
-            },
-            session_name=session[1],
-        )
-        database.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-
-    remove_image_files(image_rows)
+    database = get_database()
+    session = database.analysis_sessions.find_one({"id": session_id}, {"name": 1})
+    if session is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    image_rows = list(database.images.find(
+        {"session_id": session_id},
+        {"id": 1, "stored_name": 1, "original_name": 1, "sha256": 1},
+    ))
+    _record_audit_event(
+        session_id,
+        "session_deleted",
+        {
+            "images_deleted": len(image_rows),
+            "files": [{"name": row["original_name"], "sha256": row["sha256"]} for row in image_rows],
+        },
+        session_name=session["name"],
+    )
+    database.images.delete_many({"session_id": session_id})
+    database.analysis_sessions.delete_one({"id": session_id})
+    remove_image_files([(row["id"], row["stored_name"]) for row in image_rows])
     return {"deleted": True, "images_deleted": len(image_rows)}
 
 
 @app.delete("/api/images/{image_id}")
 def delete_image(image_id: str):
-    with sqlite3.connect(DATABASE_PATH) as database:
-        image = database.execute(
-            """SELECT images.id, images.stored_name, images.session_id,
-                      images.original_name, images.sha256, sessions.name
-               FROM images JOIN sessions ON sessions.id = images.session_id
-               WHERE images.id = ?""",
-            (image_id,),
-        ).fetchone()
-        if image is None:
-            raise HTTPException(status_code=404, detail="Image not found.")
-        _record_audit_event(
-            image[2],
-            "image_deleted",
-            {"name": image[3], "sha256": image[4]},
-            image_id=image_id,
-            session_name=image[5],
-        )
-        database.execute("DELETE FROM images WHERE id = ?", (image_id,))
-
-    remove_image_files([(image[0], image[1])])
+    database = get_database()
+    image = database.images.find_one({"id": image_id})
+    if image is None:
+        raise HTTPException(status_code=404, detail="Image not found.")
+    session = database.analysis_sessions.find_one({"id": image["session_id"]}, {"name": 1})
+    _record_audit_event(
+        image["session_id"],
+        "image_deleted",
+        {"name": image["original_name"], "sha256": image["sha256"]},
+        image_id=image_id,
+        session_name=session["name"] if session else "Deleted session",
+    )
+    database.images.delete_one({"id": image_id})
+    remove_image_files([(image["id"], image["stored_name"])])
     return {"deleted": True, "image_id": image_id}
 
 
 @app.delete("/api/sessions/{session_id}/images")
 def delete_session_images(session_id: str):
-    with sqlite3.connect(DATABASE_PATH) as database:
-        rows = database.execute(
-            "SELECT id, stored_name, original_name, sha256 FROM images WHERE session_id = ?",
-            (session_id,),
-        ).fetchall()
-        session = database.execute(
-            "SELECT id, name FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session is None:
-            raise HTTPException(status_code=404, detail="Analysis session not found.")
-        _record_audit_event(
-            session_id,
-            "image_collection_deleted",
-            {
-                "images_deleted": len(rows),
-                "files": [{"name": row[2], "sha256": row[3]} for row in rows],
-            },
-            session_name=session[1],
-        )
-        database.execute("DELETE FROM images WHERE session_id = ?", (session_id,))
-
-    remove_image_files([(row[0], row[1]) for row in rows])
+    database = get_database()
+    session = database.analysis_sessions.find_one({"id": session_id}, {"name": 1})
+    if session is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    rows = list(database.images.find(
+        {"session_id": session_id},
+        {"id": 1, "stored_name": 1, "original_name": 1, "sha256": 1},
+    ))
+    _record_audit_event(
+        session_id,
+        "image_collection_deleted",
+        {
+            "images_deleted": len(rows),
+            "files": [{"name": row["original_name"], "sha256": row["sha256"]} for row in rows],
+        },
+        session_name=session["name"],
+    )
+    database.images.delete_many({"session_id": session_id})
+    remove_image_files([(row["id"], row["stored_name"]) for row in rows])
     return {"deleted": True, "images_deleted": len(rows)}
 
 
@@ -1031,24 +923,11 @@ async def upload_images(
 ):
     if ocr_task not in {"", "official", "extract", "compare"}:
         raise HTTPException(status_code=400, detail="Choose a valid OCR task.")
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.execute("PRAGMA foreign_keys = ON")
-
-        session = database.execute(
-            "SELECT id FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-
-        if session is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Analysis session not found.",
-            )
-
-        current_count = database.execute(
-            "SELECT COUNT(*) FROM images WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()[0]
+    database = get_database()
+    session = database.analysis_sessions.find_one({"id": session_id}, {"id": 1})
+    if session is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    current_count = database.images.count_documents({"session_id": session_id})
 
     if current_count + len(files) > 50:
         raise HTTPException(
@@ -1062,39 +941,19 @@ async def upload_images(
         image = await validate_and_store(upload)
         uploaded_at = datetime.now(timezone.utc).isoformat()
 
-        with sqlite3.connect(DATABASE_PATH) as database:
-            database.execute("PRAGMA foreign_keys = ON")
-            database.execute(
-                """
-                INSERT INTO images (
-                    id,
-                    session_id,
-                    original_name,
-                    stored_name,
-                    sha256,
-                    image_format,
-                    width,
-                    height,
-                    size_bytes,
-                    uploaded_at,
-                    ocr_task
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    image["id"],
-                    session_id,
-                    image["original_name"],
-                    image["stored_name"],
-                    image["sha256"],
-                    image["image_format"],
-                    image["width"],
-                    image["height"],
-                    image["size_bytes"],
-                    uploaded_at,
-                    ocr_task,
-                ),
-            )
+        database.images.insert_one({
+            "id": image["id"],
+            "session_id": session_id,
+            "original_name": image["original_name"],
+            "stored_name": image["stored_name"],
+            "sha256": image["sha256"],
+            "image_format": image["image_format"],
+            "width": image["width"],
+            "height": image["height"],
+            "size_bytes": image["size_bytes"],
+            "uploaded_at": uploaded_at,
+            "ocr_task": ocr_task,
+        })
 
         saved_images.append({
             **image,
@@ -1124,55 +983,33 @@ async def upload_images(
 def list_session_images(session_id: str, ocr_task: str | None = None):
     if ocr_task not in {None, "official", "extract", "compare"}:
         raise HTTPException(status_code=400, detail="Choose a valid OCR task.")
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-
-        session = database.execute(
-            "SELECT id FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-
-        if session is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Analysis session not found.",
-            )
-
-        rows = database.execute(
-            """
-            SELECT
-                id,
-                original_name,
-                sha256,
-                image_format,
-                width,
-                height,
-                size_bytes,
-                uploaded_at,
-                ocr_task
-            FROM images
-            WHERE session_id = ? AND (? IS NULL OR ocr_task = ?)
-            ORDER BY uploaded_at DESC
-            """,
-            (session_id, ocr_task, ocr_task),
-        ).fetchall()
-
-    return [dict(row) for row in rows]
+    database = get_database()
+    if database.analysis_sessions.find_one({"id": session_id}, {"id": 1}) is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    query = {"session_id": session_id}
+    if ocr_task is not None:
+        query["ocr_task"] = ocr_task
+    return list(database.images.find(
+        query,
+        {
+            "_id": 0, "id": 1, "original_name": 1, "sha256": 1, "image_format": 1,
+            "width": 1, "height": 1, "size_bytes": 1, "uploaded_at": 1, "ocr_task": 1,
+        },
+    ).sort("uploaded_at", -1))
 
 
 def _read_session_audit(session_id: str) -> dict:
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        session = database.execute(
-            "SELECT id, name, created_at FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session is None:
-            raise HTTPException(status_code=404, detail="Analysis session not found.")
-        rows = database.execute(
-            "SELECT * FROM audit_events WHERE session_id = ? ORDER BY rowid",
-            (session_id,),
-        ).fetchall()
+    database = get_database()
+    session = database.analysis_sessions.find_one(
+        {"id": session_id},
+        {"_id": 0, "id": 1, "name": 1, "created_at": 1},
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    rows = database.audit_events.find(
+        {"session_id": session_id},
+        {"_id": 0},
+    ).sort("sequence", 1)
 
     events = []
     previous_hash = "0" * 64
@@ -1186,7 +1023,7 @@ def _read_session_audit(session_id: str) -> dict:
             "event_type": row["event_type"],
             "actor": row["actor"],
             "occurred_at": row["occurred_at"],
-            "details": json.loads(row["details_json"]),
+            "details": row["details"],
         }
         canonical = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         computed_hash = hashlib.sha256((row["previous_hash"] + canonical).encode("utf-8")).hexdigest()
@@ -1214,15 +1051,13 @@ def get_session_audit(session_id: str):
 @app.get("/api/sessions/{session_id}/report")
 def download_session_report(session_id: str):
     audit = _read_session_audit(session_id)
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        images = database.execute(
-            """
-            SELECT id, original_name, sha256, image_format, width, height, size_bytes, uploaded_at
-            FROM images WHERE session_id = ? ORDER BY uploaded_at
-            """,
-            (session_id,),
-        ).fetchall()
+    images = list(get_database().images.find(
+        {"session_id": session_id},
+        {
+            "_id": 0, "id": 1, "original_name": 1, "sha256": 1, "image_format": 1,
+            "width": 1, "height": 1, "size_bytes": 1, "uploaded_at": 1,
+        },
+    ).sort("uploaded_at", 1))
 
     esc = html.escape
     image_rows = "".join(
@@ -1262,24 +1097,23 @@ def download_session_report(session_id: str):
 
 @app.get("/api/sessions/{session_id}/duplicates")
 def check_session_duplicates(session_id: str):
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        session = database.execute(
-            "SELECT id FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session is None:
-            raise HTTPException(status_code=404, detail="Analysis session not found.")
-
-        images = database.execute(
-            """
-            SELECT id, original_name, stored_name, sha256, image_format, width, height, size_bytes
-            FROM images
-            WHERE session_id = ?
-            ORDER BY uploaded_at
-            """,
-            (session_id,),
-        ).fetchall()
+    database = get_database()
+    if database.analysis_sessions.find_one({"id": session_id}, {"id": 1}) is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    documents = list(database.images.find(
+        {"session_id": session_id},
+        {
+            "_id": 0, "id": 1, "original_name": 1, "stored_name": 1, "sha256": 1,
+            "image_format": 1, "width": 1, "height": 1, "size_bytes": 1,
+        },
+    ).sort("uploaded_at", 1))
+    images = [
+        (
+            image["id"], image["original_name"], image["stored_name"], image["sha256"],
+            image["image_format"], image["width"], image["height"], image["size_bytes"],
+        )
+        for image in documents
+    ]
 
     if len(images) < 2:
         raise HTTPException(
@@ -1323,20 +1157,19 @@ def verify_official_image(
     request: OfficialVerificationRequest,
 ):
     """Verify a submitted image without exposing private official references."""
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.row_factory = sqlite3.Row
-        session = database.execute(
-            "SELECT id, name FROM sessions WHERE id = ?", (session_id,)
-        ).fetchone()
-        if session is None:
-            raise HTTPException(status_code=404, detail="Analysis session not found.")
-        image = database.execute(
-            """
-            SELECT id, original_name, stored_name, sha256, image_format, width, height
-            FROM images WHERE id = ? AND session_id = ?
-            """,
-            (request.image_id, session_id),
-        ).fetchone()
+    database = get_database()
+    session = database.analysis_sessions.find_one(
+        {"id": session_id}, {"_id": 0, "id": 1, "name": 1},
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    image = database.images.find_one(
+        {"id": request.image_id, "session_id": session_id},
+        {
+            "_id": 0, "id": 1, "original_name": 1, "stored_name": 1, "sha256": 1,
+            "image_format": 1, "width": 1, "height": 1,
+        },
+    )
 
     if image is None:
         raise HTTPException(status_code=404, detail="Choose an uploaded image from this session.")
@@ -1404,26 +1237,16 @@ def compare_session_images(session_id: str, request: CompareImagesRequest):
             detail="Choose two different uploaded images.",
         )
 
-    with sqlite3.connect(DATABASE_PATH) as database:
-        session = database.execute(
-            "SELECT id FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session is None:
-            raise HTTPException(status_code=404, detail="Analysis session not found.")
-
-        rows = database.execute(
-            """
-            SELECT id, original_name, stored_name, sha256
-            FROM images
-            WHERE session_id = ? AND id IN (?, ?)
-            """,
-            (
-                session_id,
-                request.reference_image_id,
-                request.comparison_image_id,
-            ),
-        ).fetchall()
+    database = get_database()
+    if database.analysis_sessions.find_one({"id": session_id}, {"id": 1}) is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    rows = list(database.images.find(
+        {
+            "session_id": session_id,
+            "id": {"$in": [request.reference_image_id, request.comparison_image_id]},
+        },
+        {"_id": 0, "id": 1, "original_name": 1, "stored_name": 1, "sha256": 1},
+    ))
 
     if len(rows) != 2:
         raise HTTPException(
@@ -1431,16 +1254,16 @@ def compare_session_images(session_id: str, request: CompareImagesRequest):
             detail="Both selected images must belong to this session.",
         )
 
-    images_by_id = {row[0]: row for row in rows}
+    images_by_id = {row["id"]: row for row in rows}
     reference_row = images_by_id[request.reference_image_id]
     comparison_row = images_by_id[request.comparison_image_id]
-    reference_path = ORIGINALS_DIR / reference_row[2]
-    comparison_path = ORIGINALS_DIR / comparison_row[2]
+    reference_path = ORIGINALS_DIR / reference_row["stored_name"]
+    comparison_path = ORIGINALS_DIR / comparison_row["stored_name"]
     reference_hash = _require_stored_image_integrity(
-        session_id, reference_row[0], reference_row[1], reference_path, reference_row[3]
+        session_id, reference_row["id"], reference_row["original_name"], reference_path, reference_row["sha256"]
     )
     comparison_hash = _require_stored_image_integrity(
-        session_id, comparison_row[0], comparison_row[1], comparison_path, comparison_row[3]
+        session_id, comparison_row["id"], comparison_row["original_name"], comparison_path, comparison_row["sha256"]
     )
     comparison_id = str(uuid.uuid4())
     try:
@@ -1471,10 +1294,10 @@ def compare_session_images(session_id: str, request: CompareImagesRequest):
         {
             "comparison_id": comparison_id,
             "reference_image_id": request.reference_image_id,
-            "reference_name": reference_row[1],
+            "reference_name": reference_row["original_name"],
             "reference_sha256_verified": reference_hash,
             "comparison_image_id": request.comparison_image_id,
-            "comparison_name": comparison_row[1],
+            "comparison_name": comparison_row["original_name"],
             "comparison_sha256_verified": comparison_hash,
             "changed_pixel_percent": comparison_details["changed_pixel_percent"],
             "any_change_percent": comparison_details["any_change_percent"],
@@ -1491,8 +1314,8 @@ def compare_session_images(session_id: str, request: CompareImagesRequest):
 
     return {
         "comparison_id": comparison_id,
-        "reference_image": reference_row[1],
-        "comparison_image": comparison_row[1],
+        "reference_image": reference_row["original_name"],
+        "comparison_image": comparison_row["original_name"],
         **comparison_details,
     }
 
@@ -1553,12 +1376,7 @@ def get_comparison_ml_overlay(comparison_id: str):
 
 @app.get("/api/images/{image_id}/thumbnail")
 def get_image_thumbnail(image_id: str):
-    with sqlite3.connect(DATABASE_PATH) as database:
-        row = database.execute(
-            "SELECT id FROM images WHERE id = ?",
-            (image_id,),
-        ).fetchone()
-
+    row = get_database().images.find_one({"id": image_id}, {"id": 1})
     if row is None:
         raise HTTPException(status_code=404, detail="Image not found.")
 
@@ -1575,11 +1393,10 @@ def verify_official_document(
     request: OfficialDocumentVerificationRequest,
 ):
     """Verify submitted OCR text against private cloud documents only on the server."""
-    with sqlite3.connect(DATABASE_PATH) as database:
-        row = database.execute(
-            "SELECT id, original_name, stored_name, sha256 FROM images WHERE id = ? AND session_id = ? AND ocr_task = 'official'",
-            (request.image_id, session_id),
-        ).fetchone()
+    row = get_database().images.find_one(
+        {"id": request.image_id, "session_id": session_id, "ocr_task": "official"},
+        {"_id": 0, "id": 1, "original_name": 1, "stored_name": 1, "sha256": 1},
+    )
     if row is None:
         raise HTTPException(status_code=404, detail="Choose an uploaded document from this session.")
     if not reference_library_status()["ready"]:
@@ -1589,7 +1406,7 @@ def verify_official_document(
         )
 
     image_hash = _require_stored_image_integrity(
-        session_id, row[0], row[1], ORIGINALS_DIR / row[2], row[3]
+        session_id, row["id"], row["original_name"], ORIGINALS_DIR / row["stored_name"], row["sha256"]
     )
     try:
         references = list_references(include_storage_path=True)
@@ -1602,37 +1419,33 @@ def verify_official_document(
         )
     try:
         result = verify_document_against_official_library(
-            ORIGINALS_DIR / row[2], references, request.language
+            ORIGINALS_DIR / row["stored_name"], references, request.language
         )
     except OfficialDocumentVerificationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
     case_id = str(uuid.uuid4())
-    with sqlite3.connect(DATABASE_PATH) as database:
-        database.execute(
-            "INSERT INTO ocr_review_cases (id, session_id, image_id, submitted_name, outcome, status, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                case_id,
-                session_id,
-                row[0],
-                row[1],
-                result["outcome"],
-                "approved" if result["outcome"] == "verified" else "pending",
-                json.dumps({
-                    "text_similarity": result["text_similarity"],
-                    "field_checks": result["field_checks"],
-                    "summary": result["summary"],
-                }),
-                datetime.now(timezone.utc).isoformat(),
-            ),
-        )
+    get_database().ocr_review_cases.insert_one({
+        "id": case_id,
+        "session_id": session_id,
+        "image_id": row["id"],
+        "submitted_name": row["original_name"],
+        "outcome": result["outcome"],
+        "status": "approved" if result["outcome"] == "verified" else "pending",
+        "details": {
+            "text_similarity": result["text_similarity"],
+            "field_checks": result["field_checks"],
+            "summary": result["summary"],
+        },
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
 
     _record_audit_event(
         session_id,
         "official_document_verification_completed",
         {
-            "submitted_image_id": row[0],
-            "submitted_name": row[1],
+            "submitted_image_id": row["id"],
+            "submitted_name": row["original_name"],
             "submitted_sha256_verified": image_hash,
             "language": request.language,
             "outcome": result["outcome"],
@@ -1640,7 +1453,7 @@ def verify_official_document(
             "text_similarity": result["text_similarity"],
             "official_documents_remained_private": True,
         },
-        image_id=row[0],
+        image_id=row["id"],
     )
     return result
 
@@ -1653,26 +1466,17 @@ def compare_session_image_text(session_id: str, request: CompareOCRRequest):
             detail="Choose two different uploaded images to compare.",
         )
 
-    with sqlite3.connect(DATABASE_PATH) as database:
-        session = database.execute(
-            "SELECT id FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session is None:
-            raise HTTPException(status_code=404, detail="Analysis session not found.")
-
-        rows = database.execute(
-            """
-            SELECT id, original_name, stored_name, sha256
-            FROM images
-            WHERE session_id = ? AND id IN (?, ?) AND ocr_task = 'compare'
-            """,
-            (
-                session_id,
-                request.reference_image_id,
-                request.comparison_image_id,
-            ),
-        ).fetchall()
+    database = get_database()
+    if database.analysis_sessions.find_one({"id": session_id}, {"id": 1}) is None:
+        raise HTTPException(status_code=404, detail="Analysis session not found.")
+    rows = list(database.images.find(
+        {
+            "session_id": session_id,
+            "id": {"$in": [request.reference_image_id, request.comparison_image_id]},
+            "ocr_task": "compare",
+        },
+        {"_id": 0, "id": 1, "original_name": 1, "stored_name": 1, "sha256": 1},
+    ))
 
     if len(rows) != 2:
         raise HTTPException(
@@ -1680,28 +1484,28 @@ def compare_session_image_text(session_id: str, request: CompareOCRRequest):
             detail="Both selected images must belong to this session.",
         )
 
-    images_by_id = {row[0]: row for row in rows}
+    images_by_id = {row["id"]: row for row in rows}
     reference_row = images_by_id[request.reference_image_id]
     comparison_row = images_by_id[request.comparison_image_id]
     reference_hash = _require_stored_image_integrity(
         session_id,
-        reference_row[0],
-        reference_row[1],
-        ORIGINALS_DIR / reference_row[2],
-        reference_row[3],
+        reference_row["id"],
+        reference_row["original_name"],
+        ORIGINALS_DIR / reference_row["stored_name"],
+        reference_row["sha256"],
     )
     comparison_hash = _require_stored_image_integrity(
         session_id,
-        comparison_row[0],
-        comparison_row[1],
-        ORIGINALS_DIR / comparison_row[2],
-        comparison_row[3],
+        comparison_row["id"],
+        comparison_row["original_name"],
+        ORIGINALS_DIR / comparison_row["stored_name"],
+        comparison_row["sha256"],
     )
 
     try:
         result = compare_image_texts(
-            ORIGINALS_DIR / reference_row[2],
-            ORIGINALS_DIR / comparison_row[2],
+            ORIGINALS_DIR / reference_row["stored_name"],
+            ORIGINALS_DIR / comparison_row["stored_name"],
             request.language,
         )
     except OCRAnalysisError as error:
@@ -1712,10 +1516,10 @@ def compare_session_image_text(session_id: str, request: CompareOCRRequest):
         "ocr_text_comparison_completed",
         {
             "reference_image_id": request.reference_image_id,
-            "reference_name": reference_row[1],
+            "reference_name": reference_row["original_name"],
             "reference_sha256_verified": reference_hash,
             "comparison_image_id": request.comparison_image_id,
-            "comparison_name": comparison_row[1],
+            "comparison_name": comparison_row["original_name"],
             "comparison_sha256_verified": comparison_hash,
             "language": result["language"],
             "changed_word_groups": len(result["changes"]),
@@ -1726,26 +1530,25 @@ def compare_session_image_text(session_id: str, request: CompareOCRRequest):
     )
 
     return {
-        "reference_image": reference_row[1],
-        "comparison_image": comparison_row[1],
+        "reference_image": reference_row["original_name"],
+        "comparison_image": comparison_row["original_name"],
         **result,
     }
 @app.get("/api/images/{image_id}/ocr")
 def extract_image_ocr(image_id: str, language: str = "eng"):
-    with sqlite3.connect(DATABASE_PATH) as database:
-        row = database.execute(
-            """
-            SELECT session_id, original_name, stored_name, sha256, ocr_task
-            FROM images
-            WHERE id = ?
-            """,
-            (image_id,),
-        ).fetchone()
+    row = get_database().images.find_one(
+        {"id": image_id},
+        {"_id": 0, "session_id": 1, "original_name": 1, "stored_name": 1, "sha256": 1, "ocr_task": 1},
+    )
 
     if row is None:
         raise HTTPException(status_code=404, detail="Image not found.")
 
-    image_session_id, original_name, stored_name, expected_hash, ocr_task = row
+    image_session_id = row["session_id"]
+    original_name = row["original_name"]
+    stored_name = row["stored_name"]
+    expected_hash = row["sha256"]
+    ocr_task = row["ocr_task"]
     if ocr_task != "extract":
         raise HTTPException(status_code=422, detail="Choose a document uploaded for Extract Text.")
     image_path = ORIGINALS_DIR / stored_name

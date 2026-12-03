@@ -1,13 +1,13 @@
-"""Small SQLite-backed account and browser-session helpers for the local app."""
+"""MongoDB-backed account and browser-session helpers."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
 import secrets
-import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from app.database import get_database
 
 SESSION_COOKIE = "image_forensics_session"
 SESSION_HOURS = 12
@@ -31,46 +31,59 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
-def create_account(database_path, username: str, password: str, role: str = "user") -> None:
+def create_account(username: str, password: str, role: str = "user") -> None:
     if role not in {"user", "admin"}:
         raise ValueError("Role must be user or admin.")
-    with sqlite3.connect(database_path) as database:
-        database.execute(
-            "INSERT INTO accounts (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
-            (username.casefold(), hash_password(password), role, datetime.now(timezone.utc).isoformat()),
-        )
+    get_database().accounts.insert_one({
+        "username": username.casefold(),
+        "password_hash": hash_password(password),
+        "role": role,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
 
 
-def new_session(database_path, username: str) -> str:
+def new_session(username: str) -> str:
     token = secrets.token_urlsafe(36)
     token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
-    expires = (datetime.now(timezone.utc) + timedelta(hours=SESSION_HOURS)).isoformat()
-    with sqlite3.connect(database_path) as database:
-        database.execute("DELETE FROM account_sessions WHERE expires_at < ?", (datetime.now(timezone.utc).isoformat(),))
-        database.execute(
-            "INSERT INTO account_sessions (token_hash, username, expires_at) VALUES (?, ?, ?)",
-            (token_hash, username, expires),
-        )
+    expires = datetime.now(timezone.utc) + timedelta(hours=SESSION_HOURS)
+    database = get_database()
+    database.browser_sessions.delete_many({"expires_at": {"$lt": datetime.now(timezone.utc)}})
+    database.browser_sessions.insert_one({
+        "token_hash": token_hash,
+        "username": username,
+        "expires_at": expires,
+    })
     return token
 
 
-def get_account_for_token(database_path, token: str | None):
+def get_account_for_token(token: str | None):
     if not token:
         return None
     token_hash = hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
-    with sqlite3.connect(database_path) as database:
-        database.row_factory = sqlite3.Row
-        row = database.execute(
-            "SELECT a.username, a.role FROM account_sessions s JOIN accounts a USING (username) "
-            "WHERE s.token_hash = ? AND s.expires_at >= ?",
-            (token_hash, datetime.now(timezone.utc).isoformat()),
-        ).fetchone()
-    return dict(row) if row else None
+    database = get_database()
+    session = database.browser_sessions.find_one({
+        "token_hash": token_hash,
+        "expires_at": {"$gte": datetime.now(timezone.utc)},
+    })
+    if not session:
+        return None
+    account = database.accounts.find_one(
+        {"username": session["username"]},
+        {"_id": 0, "username": 1, "role": 1},
+    )
+    return account
 
 
-def delete_session(database_path, token: str | None) -> None:
+def delete_session(token: str | None) -> None:
     if not token:
         return
     token_hash = hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
-    with sqlite3.connect(database_path) as database:
-        database.execute("DELETE FROM account_sessions WHERE token_hash = ?", (token_hash,))
+    get_database().browser_sessions.delete_one({"token_hash": token_hash})
+
+
+def set_account_role(username: str, role: str) -> bool:
+    result = get_database().accounts.update_one(
+        {"username": username.casefold(), "role": {"$ne": role}},
+        {"$set": {"role": role}},
+    )
+    return result.modified_count > 0

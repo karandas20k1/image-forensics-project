@@ -1,7 +1,7 @@
 """Transparent visual outlier ranking for one uploaded image collection."""
 
-import sqlite3
 from pathlib import Path
+from typing import Sequence
 
 import cv2
 import numpy as np
@@ -38,7 +38,7 @@ def _color_distribution(image_path: Path) -> np.ndarray:
     )
 
 
-def rank_collection_outliers(images: list[sqlite3.Row], originals_dir: Path) -> list[dict]:
+def rank_collection_outliers(images: list[Sequence], originals_dir: Path) -> list[dict]:
     """Rank images by mean HSV-histogram distance from all session peers."""
     features = [
         _color_distribution(originals_dir / image[2])

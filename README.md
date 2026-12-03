@@ -5,6 +5,7 @@ A local-first, research-oriented app for cataloging and comparing image collecti
 ## Requirements
 
 - Python 3.11 or later
+- MongoDB Community Server 7.0 or later
 - Windows, macOS, or Linux
 
 ## Install and run (Windows PowerShell)
@@ -18,6 +19,7 @@ python -m uvicorn app.main:app --reload
 ```
 
 Open <http://127.0.0.1:8000>. API documentation is at <http://127.0.0.1:8000/docs>.
+Start the local MongoDB service before launching the app.
 
 ## Install and run (macOS/Linux)
 
@@ -27,6 +29,30 @@ source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload
+```
+
+## MongoDB configuration
+
+The app connects to a local MongoDB server at `mongodb://127.0.0.1:27017` by
+default and stores application records in the `image_forensics` database.
+Override these defaults with the `MONGODB_URI` and `MONGODB_DATABASE`
+environment variables. For example, in PowerShell:
+
+```powershell
+$env:MONGODB_URI = "mongodb://127.0.0.1:27017"
+$env:MONGODB_DATABASE = "image_forensics"
+```
+
+Keep credentials out of source control when using an authenticated MongoDB
+server. Existing SQLite records are not imported; the old
+`storage/forensics.sqlite3` file is left untouched. Uploaded originals,
+thumbnails, and comparison images continue to be stored under `storage`.
+
+Install the development test dependencies and run the test suite:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
 ```
 
 ## Configuration
