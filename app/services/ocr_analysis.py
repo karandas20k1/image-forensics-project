@@ -1,3 +1,8 @@
+import copy
+import hashlib
+import threading
+from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from difflib import SequenceMatcher
 
@@ -8,28 +13,31 @@ from pytesseract import Output
 
 SUPPORTED_LANGUAGES = {"eng", "hin", "asm"}
 LOW_CONFIDENCE_THRESHOLD = 60.0
+OCR_CACHE_MAX_ENTRIES = 64
+_OCR_CACHE: OrderedDict[tuple[str, str], dict] = OrderedDict()
+_OCR_CACHE_LOCK = threading.Lock()
 
 
 class OCRAnalysisError(Exception):
     """Raised when OCR cannot process an image or language."""
 
 
-def extract_text(image_path: Path, language: str = "eng") -> dict:
-    """Extract text and word-level confidence details from an image."""
-
-    if language not in SUPPORTED_LANGUAGES:
-        raise OCRAnalysisError(
-            "Choose one supported OCR language: English, Hindi, or Assamese."
-        )
-
+@lru_cache(maxsize=1)
+def _available_languages() -> frozenset[str]:
     try:
-        available_languages = pytesseract.get_languages(config="")
+        return frozenset(pytesseract.get_languages(config=""))
+    except pytesseract.TesseractNotFoundError as error:
+        raise OCRAnalysisError(
+            "Tesseract was not found. Check that it is installed and available on PATH."
+        ) from error
 
-        if language not in available_languages:
+
+def _extract_text_uncached(image_path: Path, language: str) -> dict:
+    try:
+        if language not in _available_languages():
             raise OCRAnalysisError(
                 f"The Tesseract language data for '{language}' is not installed."
             )
-
         with Image.open(image_path) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
 
@@ -96,6 +104,40 @@ def extract_text(image_path: Path, language: str = "eng") -> dict:
         "uncertain_words": uncertain_words,
         "words": words,
     }
+
+
+def _file_digest(image_path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with image_path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as error:
+        raise OCRAnalysisError(f"Could not read this image for OCR: {error}") from error
+    return digest.hexdigest()
+
+
+def extract_text(image_path: Path, language: str = "eng") -> dict:
+    """Extract OCR once per image content and language, returning an independent result."""
+    if language not in SUPPORTED_LANGUAGES:
+        raise OCRAnalysisError(
+            "Choose one supported OCR language: English, Hindi, or Assamese."
+        )
+
+    cache_key = (_file_digest(image_path), language)
+    with _OCR_CACHE_LOCK:
+        cached = _OCR_CACHE.get(cache_key)
+        if cached is not None:
+            _OCR_CACHE.move_to_end(cache_key)
+            return copy.deepcopy(cached)
+
+    result = _extract_text_uncached(image_path, language)
+    with _OCR_CACHE_LOCK:
+        _OCR_CACHE[cache_key] = result
+        _OCR_CACHE.move_to_end(cache_key)
+        while len(_OCR_CACHE) > OCR_CACHE_MAX_ENTRIES:
+            _OCR_CACHE.popitem(last=False)
+    return copy.deepcopy(result)
 
 
 def compare_image_texts(

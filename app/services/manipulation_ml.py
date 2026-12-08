@@ -14,6 +14,7 @@ MODEL_INPUT_SIZE = 128
 PIXEL_REVIEW_THRESHOLD = 0.5
 INFERENCE_TILE_OVERLAP = 32
 INFERENCE_TILE_BATCH_SIZE = 4
+MAX_INFERENCE_DIMENSION = 2048
 LOGGER = logging.getLogger(__name__)
 
 # A DirectML device-removal error usually leaves that device unusable until the
@@ -157,21 +158,40 @@ def _run_model(image_path: Path, force_cpu: bool, model_path: Path):
     with Image.open(image_path) as source:
         image = ImageOps.exif_transpose(source).convert("RGB")
     original_size = image.size
+    inference_size = original_size
     if force_cpu:
         device_name = "CPU (GPU unavailable)"
     input_size = int(checkpoint.get("patch_size", checkpoint.get("image_size", MODEL_INPUT_SIZE)))
     if checkpoint.get("training_mode") == "native-resolution-patches":
+        longest_side = max(image.size)
+        if device.type == "cpu" and longest_side > MAX_INFERENCE_DIMENSION:
+            scale = MAX_INFERENCE_DIMENSION / longest_side
+            inference_size = (
+                max(1, round(image.width * scale)),
+                max(1, round(image.height * scale)),
+            )
+            image_for_inference = image.resize(
+                inference_size,
+                Image.Resampling.LANCZOS,
+            )
+        else:
+            image_for_inference = image
         probabilities = _predict_tiled(
             torch_module,
             model,
             device,
-            np.asarray(image, dtype=np.uint8),
+            np.asarray(image_for_inference, dtype=np.uint8),
             input_size,
             batch_size=INFERENCE_TILE_BATCH_SIZE,
         )
         probability_image = Image.fromarray(
             np.clip(probabilities * 255, 0, 255).astype(np.uint8), mode="L"
         )
+        if inference_size != original_size:
+            probability_image = probability_image.resize(
+                original_size,
+                Image.Resampling.BILINEAR,
+            )
     else:
         # Keep old checkpoints compatible: they were trained on whole images
         # resized to a square and must use the same input transform.
@@ -186,7 +206,8 @@ def _run_model(image_path: Path, force_cpu: bool, model_path: Path):
         probability_image = Image.fromarray(
             np.clip(probabilities * 255, 0, 255).astype(np.uint8), mode="L"
         ).resize(original_size, Image.Resampling.BILINEAR)
-    return image, probability_image, checkpoint, device_name
+        inference_size = (input_size, input_size)
+    return image, probability_image, checkpoint, device_name, inference_size
 
 
 def analyze_manipulation(image_path: Path, comparison_id: str, output_dir: Path) -> dict:
@@ -206,7 +227,7 @@ def analyze_manipulation(image_path: Path, comparison_id: str, output_dir: Path)
     try:
         force_cpu = _GPU_DISABLED_FOR_PROCESS
         try:
-            image, probability_image, checkpoint, device_name = _run_model(
+            image, probability_image, checkpoint, device_name, inference_size = _run_model(
                 image_path, force_cpu=force_cpu, model_path=model_path
             )
         except RuntimeError as gpu_error:
@@ -222,7 +243,7 @@ def analyze_manipulation(image_path: Path, comparison_id: str, output_dir: Path)
             )
             _GPU_DISABLED_FOR_PROCESS = True
             _load_model.cache_clear()
-            image, probability_image, checkpoint, device_name = _run_model(
+            image, probability_image, checkpoint, device_name, inference_size = _run_model(
                 image_path, force_cpu=True, model_path=model_path
             )
             device_name = "CPU (GPU unavailable)"
@@ -267,6 +288,10 @@ def analyze_manipulation(image_path: Path, comparison_id: str, output_dir: Path)
             "threshold": threshold,
             "training_image_size": checkpoint.get("image_size", MODEL_INPUT_SIZE),
             "processing_device": device_name,
+            "inference_resolution": {
+                "width": inference_size[0],
+                "height": inference_size[1],
+            },
             "heatmap_url": f"/api/comparisons/{comparison_id}/ml-heatmap",
             "overlay_url": f"/api/comparisons/{comparison_id}/ml-overlay",
             "message": (

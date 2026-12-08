@@ -232,6 +232,10 @@ Its heatmaps are review cues, not probabilities, proof of manipulation, or an
 authenticity verdict. When inference is available, the result card shows the
 reference and compared images, checkpoint and threshold, overlay/heatmap views,
 opacity and zoom controls, and a downloadable comparison-review image.
+For faster CPU inference, the native-resolution model downsamples images whose
+longest side exceeds 2,048 pixels; its heatmap is resized to the original
+dimensions for display, so localization detail may be reduced. GPU inference
+and pixel-difference comparison continue to use the original image resolution.
 
 The v4 development run used 2,799 training pairs and 267 validation pairs;
 the best patch-level validation checkpoint was epoch 10 of 15. Full-resolution

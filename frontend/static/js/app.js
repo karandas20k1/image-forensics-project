@@ -549,7 +549,11 @@ const sessionList = document.querySelector("#session-list");
               technicalText.textContent =
                 `Checkpoint: ${analysis.model_version || analysis.model_name || "unknown"} · ` +
                 `Highlight threshold: ${thresholdLabel} · ` +
-                `Device: ${analysis.processing_device || "unknown"}.`;
+                `Device: ${analysis.processing_device || "unknown"}` +
+                (analysis.inference_resolution
+                  ? ` · U-Net input: ${analysis.inference_resolution.width} × ${analysis.inference_resolution.height}`
+                  : "") +
+                ". On CPU, large images may be downsampled for model inference; the heatmap is resized for display.";
               technicalDetails.append(technicalSummary, technicalText);
 
               const scope = document.createElement("p");
@@ -935,31 +939,39 @@ const sessionList = document.querySelector("#session-list");
             });
 
             try {
-              const settled = await Promise.allSettled(resultCards.map(async ({ image, card, status, detailContent }, index) => {
-                const response = await fetch(
-                  `/api/sessions/${encodeURIComponent(sessionId)}/compare`,
-                  {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      reference_image_id: referenceId,
-                      comparison_image_id: image.id
-                    })
+              const settled = [];
+              for (const [index, { image, card, status, detailContent }] of resultCards.entries()) {
+                compareSelectedButton.textContent =
+                  `Comparing ${index + 1} of ${targets.length}...`;
+                status.textContent = `Processing ${index + 1} of ${targets.length}...`;
+                try {
+                  const response = await fetch(
+                    `/api/sessions/${encodeURIComponent(sessionId)}/compare`,
+                    {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        reference_image_id: referenceId,
+                        comparison_image_id: image.id
+                      })
+                    }
+                  );
+                  const result = await response.json();
+                  if (!response.ok) {
+                    throw new Error(result.detail || `Could not compare ${image.original_name}.`);
                   }
-                );
-                const result = await response.json();
-                if (!response.ok) {
-                  throw new Error(result.detail || `Could not compare ${image.original_name}.`);
+                  const areaCount = result.change_region_count ?? (result.change_regions || []).length;
+                  status.textContent = result.changed_pixel_percent === 0
+                    ? "No noticeable pixel changes found"
+                    : `${result.changed_pixel_percent.toFixed(1)}% visibly different · ${areaCount} area${areaCount === 1 ? "" : "s"} to review`;
+                  status.classList.add("complete");
+                  appendPairResult(detailContent, result, referenceId, image.id);
+                  if (index === 0) card.open = true;
+                  settled.push({ status: "fulfilled", value: result });
+                } catch (reason) {
+                  settled.push({ status: "rejected", reason });
                 }
-                const areaCount = result.change_region_count ?? (result.change_regions || []).length;
-                status.textContent = result.changed_pixel_percent === 0
-                  ? "No noticeable pixel changes found"
-                  : `${result.changed_pixel_percent.toFixed(1)}% visibly different · ${areaCount} area${areaCount === 1 ? "" : "s"} to review`;
-                status.classList.add("complete");
-                appendPairResult(detailContent, result, referenceId, image.id);
-                if (index === 0) card.open = true;
-                return result;
-              }));
+              }
 
               const failures = settled.filter((item) => item.status === "rejected");
               const completedResults = settled
