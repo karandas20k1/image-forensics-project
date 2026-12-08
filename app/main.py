@@ -843,7 +843,7 @@ def render_module_workspace(initial_module: str):
           </div>
         </main>
 
-      <script src="/static/js/app.js?v=field-difference-text-20261203" defer></script>
+      <script src="/static/js/app.js?v=ocr-response-errors-20261208" defer></script>
       </body>
     </html>
     """.replace("<body>", f'<body data-initial-module="{initial_module}">')

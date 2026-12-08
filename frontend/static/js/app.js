@@ -1,3 +1,27 @@
+async function readOcrResponse(response, fallbackMessage) {
+  const body = await response.text();
+  let result = {};
+
+  if (body.trim()) {
+    try {
+      result = JSON.parse(body);
+    } catch {
+      throw new Error(
+        `The server returned an unreadable response (HTTP ${response.status}).`
+      );
+    }
+  } else {
+    throw new Error(
+      `The server returned an empty response (HTTP ${response.status}). Check the application server logs and try again.`
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(result.detail || fallbackMessage);
+  }
+  return result;
+}
+
 const sessionList = document.querySelector("#session-list");
           const message = document.querySelector("#message");
           const sessionForm = document.querySelector("#session-form");
@@ -1640,8 +1664,7 @@ const sessionList = document.querySelector("#session-list");
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ name: "OCR document workspace", module_key: "ocr" })
                   });
-                  const session = await created.json();
-                  if (!created.ok) throw new Error(session.detail || "Could not create the workspace.");
+                  const session = await readOcrResponse(created, "Could not create the workspace.");
                   sessionId = session.id;
                   await loadSessions();
                 }
@@ -1650,8 +1673,7 @@ const sessionList = document.querySelector("#session-list");
                 const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/images?ocr_task=${encodeURIComponent(task)}`, {
                   method: "POST", body: formData
                 });
-                const uploaded = await response.json();
-                if (!response.ok) throw new Error(uploaded.detail || "Could not upload the document.");
+                const uploaded = await readOcrResponse(response, "Could not upload the document.");
                 uploadSession.value = sessionId;
                 ocrSessionSelect.value = sessionId;
                 fileInput.value = "";
@@ -1683,11 +1705,7 @@ const sessionList = document.querySelector("#session-list");
               const response = await fetch(
                 `/api/images/${encodeURIComponent(ocrImage.value)}/ocr?${query}`
               );
-              const result = await response.json();
-
-              if (!response.ok) {
-                throw new Error(result.detail || "Could not extract text.");
-              }
+              const result = await readOcrResponse(response, "Could not extract text.");
 
               ocrText.textContent = formatExtractedOcrText(result.text || "") ||
                 "No text was recognized.";
@@ -1747,8 +1765,7 @@ const sessionList = document.querySelector("#session-list");
                   })
                 }
               );
-              const result = await response.json();
-              if (!response.ok) throw new Error(result.detail || "Could not verify this document.");
+              const result = await readOcrResponse(response, "Could not verify this document.");
 
               const card = document.createElement("article");
               card.className = `official-document-result ${result.outcome || "review"}`;
@@ -1840,13 +1857,7 @@ const sessionList = document.querySelector("#session-list");
                   })
                 }
               );
-              const result = await response.json();
-
-              if (!response.ok) {
-                throw new Error(
-                  result.detail || "Could not compare extracted text."
-                );
-              }
+              const result = await readOcrResponse(response, "Could not compare extracted text.");
 
               ocrCompareNote.textContent = result.confidence_note +
                 ` Reference OCR confidence: ${result.reference_average_confidence ?? "unavailable"}%.` +
