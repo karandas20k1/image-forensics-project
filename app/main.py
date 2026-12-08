@@ -426,7 +426,7 @@ def admin_portal():
           <p id="message" role="status"></p>
         </main>
       </div>
-    </div><script src="/static/js/admin.js?v=admin-accounts-20261202" defer></script></body></html>"""
+    </div><script src="/static/js/admin.js?v=reference-upload-progress-20261208" defer></script></body></html>"""
 
 
 @app.get("/account", response_class=HTMLResponse)

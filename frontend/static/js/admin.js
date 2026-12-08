@@ -17,6 +17,28 @@ const adminAccountMessage = document.querySelector('#admin-account-message');
 let loadedReferences = [];
 let cloudLibraryReady = false;
 
+async function readApiResponse(response, fallbackMessage) {
+  const body = await response.text();
+  let data = {};
+  if (body.trim()) {
+    try {
+      data = JSON.parse(body);
+    } catch {
+      if (!response.ok) {
+        throw new Error(`Request failed (${response.status}): ${body.trim().slice(0, 200)}`);
+      }
+      throw new Error(`The server returned an invalid response (${response.status}).`);
+    }
+  }
+  if (!response.ok) {
+    throw new Error(data.detail || data.message || fallbackMessage);
+  }
+  if (!body.trim()) {
+    throw new Error(`The server returned an empty response (${response.status}).`);
+  }
+  return data;
+}
+
 function formatBytes(value) {
   if (!Number.isFinite(value)) return 'Size unavailable';
   return value < 1024 * 1024
@@ -223,17 +245,43 @@ referenceUploadForm.addEventListener('submit', async (event) => {
   referenceUploadButton.disabled = true;
   referenceUploadButton.textContent = 'Uploading…';
   libraryMessage.textContent = '';
+  const selectedFiles = Array.from(files);
+  const initialReferenceIds = new Set(loadedReferences.map((image) => image.id));
+  let confirmedUploads = 0;
   try {
-    const formData = new FormData();
-    for (const file of files) formData.append('files', file);
-    const response = await fetch('/api/admin/reference-images', { method: 'POST', body: formData });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || 'Could not upload official records.');
+    for (const [index, file] of selectedFiles.entries()) {
+      referenceUploadButton.textContent = `Uploading ${index + 1}/${selectedFiles.length}…`;
+      libraryMessage.textContent = `Uploading ${file.name} (${index + 1} of ${selectedFiles.length})…`;
+      const formData = new FormData();
+      formData.append('files', file);
+      const response = await fetch('/api/admin/reference-images', {
+        method: 'POST',
+        body: formData
+      });
+      const data = await readApiResponse(response, 'Could not upload official records.');
+      if (!Array.isArray(data.uploaded) || data.uploaded.length !== 1) {
+        throw new Error('The server did not confirm this image upload.');
+      }
+      confirmedUploads += data.uploaded.length;
+    }
     referenceUploadForm.reset();
-    libraryMessage.textContent = `${data.uploaded.length} official record${data.uploaded.length === 1 ? '' : 's'} added to the private cloud library.`;
+    libraryMessage.textContent = `${confirmedUploads} official record${confirmedUploads === 1 ? '' : 's'} added to the private cloud library.`;
     await loadReferenceLibrary();
   } catch (error) {
-    libraryMessage.textContent = error.message;
+    const uploadError = error.message;
+    await loadReferenceLibrary();
+    const newlyVisibleUploads = loadedReferences.filter(
+      (image) => !initialReferenceIds.has(image.id)
+    ).length;
+    const visibleUploads = Math.max(confirmedUploads, newlyVisibleUploads);
+    if (visibleUploads > 0) {
+      libraryMessage.textContent =
+        `Upload stopped: ${visibleUploads} new reference${visibleUploads === 1 ? '' : 's'} ` +
+        `were confirmed or are now visible. Check the library before retrying to avoid duplicates. ` +
+        `Last error: ${uploadError}`;
+    } else {
+      libraryMessage.textContent = uploadError;
+    }
   } finally {
     referenceUploadButton.textContent = 'Upload to official library';
     referenceUploadButton.disabled = !cloudLibraryReady;
