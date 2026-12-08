@@ -192,6 +192,35 @@ def test_saved_research_checkpoint_is_available_without_demo_opt_in():
     })
 
 
+def test_cpu_model_inference_batches_tiles(tmp_path, monkeypatch):
+    image_path = tmp_path / "compared.png"
+    model_path = tmp_path / "research-v4.pth"
+    Image.new("RGB", (2, 2), "white").save(image_path)
+    model_path.touch()
+    observed = {}
+    monkeypatch.setattr(
+        manipulation_ml,
+        "_load_model",
+        lambda *args: (
+            torch,
+            object(),
+            torch.device("cpu"),
+            {"training_mode": "native-resolution-patches", "patch_size": 128},
+            "CPU",
+        ),
+    )
+
+    def predict_tiled(*args, batch_size):
+        observed["batch_size"] = batch_size
+        return np.zeros((2, 2), dtype=np.float32)
+
+    monkeypatch.setattr(manipulation_ml, "_predict_tiled", predict_tiled)
+
+    manipulation_ml._run_model(image_path, force_cpu=True, model_path=model_path)
+
+    assert observed["batch_size"] == manipulation_ml.INFERENCE_TILE_BATCH_SIZE
+
+
 def test_unrecognized_checkpoint_is_blocked_before_image_loading(tmp_path, monkeypatch):
     checkpoint_path = tmp_path / "research-model.pth"
     torch.save(

@@ -167,7 +167,7 @@ def _run_model(image_path: Path, force_cpu: bool, model_path: Path):
             device,
             np.asarray(image, dtype=np.uint8),
             input_size,
-            batch_size=1 if device.type == "cpu" else INFERENCE_TILE_BATCH_SIZE,
+            batch_size=INFERENCE_TILE_BATCH_SIZE,
         )
         probability_image = Image.fromarray(
             np.clip(probabilities * 255, 0, 255).astype(np.uint8), mode="L"
